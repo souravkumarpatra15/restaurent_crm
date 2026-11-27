@@ -697,6 +697,7 @@ foreach ($tables as $area) {
       </div>
       <div class="pi-navbar-spacer"></div>
       <div class="pi-navbar-acts">
+        <a href="<?= base_url('pos/running-orders') ?>" class="pi-navbar-btn" title="Running Orders"><i class="fa fa-list-check"></i></a>
         <button class="pi-navbar-btn" id="custOrdBtn" title="Customer Orders (QR)" onclick="openCustOrders()" style="position:relative">
           <i class="fa fa-bell"></i>
           <span id="custOrdBadge" style="display:none;position:absolute;top:2px;right:2px;width:15px;height:15px;border-radius:50%;background:#EF4444;color:#fff;font-size:.52rem;font-weight:900;display:flex;align-items:center;justify-content:center;line-height:1;border:1.5px solid var(--navy-0)">0</span>
@@ -728,6 +729,9 @@ foreach ($tables as $area) {
         </a>
         <a href="<?= base_url('pos/new-order/delivery') ?>" class="pi-segment-item">
           <i class="fa fa-motorcycle"></i>Delivery
+        </a>
+        <a href="<?= base_url('pos/new-order/counter') ?>" class="pi-segment-item">
+          <i class="fa fa-store"></i>Counter
         </a>
       </div>
     </div>
@@ -808,6 +812,7 @@ foreach ($tables as $area) {
   <div class="pi-tabbar">
     <a href="<?= base_url('pos') ?>" class="pi-tab active"><i class="fa fa-table-cells"></i><span>Tables</span></a>
     <a href="<?= base_url('pos/kitchen') ?>" class="pi-tab"><i class="fa fa-fire-burner"></i><span>Kitchen</span></a>
+    <a href="<?= base_url('pos/running-orders') ?>" class="pi-tab"><i class="fa fa-list-check"></i><span>Running</span></a>
     <a href="<?= base_url('pos/shift/summary') ?>" class="pi-tab"><i class="fa fa-clock"></i><span>Shift</span></a>
     <div class="pi-tab pi-tab-badge" style="cursor:pointer" onclick="openCustOrders()">
       <i class="fa fa-bell"></i><span>Orders</span>
@@ -1356,7 +1361,7 @@ foreach ($tables as $area) {
     const id = document.getElementById('bookTableId').value;
     const name = document.getElementById('bookName').value.trim();
     if (!name) {
-      alert('Please enter guest name');
+      showToast('Please enter guest name', 'error');
       return;
     }
     postApi(BASE + 'pos/table/book/' + id, {

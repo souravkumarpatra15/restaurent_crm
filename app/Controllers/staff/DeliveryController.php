@@ -279,6 +279,15 @@ class DeliveryController extends BaseController
             'delivery_status' => $newStatus,
             'updated_at'      => date('Y-m-d H:i:s'),
         ];
+        // Keep the ORDER status in step with dispatch without merging the
+        // two concepts: out_for_delivery => 'dispatched'; moving back to
+        // assigned/unassigned returns the order to 'ready'. Payment status
+        // is never touched here (an order can be dispatched but unpaid).
+        if ($newStatus === 'out_for_delivery') {
+            $update['status'] = 'dispatched';
+        } elseif (in_array($newStatus, ['assigned', 'unassigned'], true) && $order['status'] === 'dispatched') {
+            $update['status'] = 'ready';
+        }
         $reason = trim($this->request->getPost('notes') ?: '');
         if ($newStatus === 'failed') {
             $update['notes'] = trim(($order['notes'] ? $order['notes'] . "\n" : '') . 'Delivery failed: ' . ($reason ?: 'no reason given'));

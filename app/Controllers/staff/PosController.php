@@ -90,7 +90,7 @@ class PosController extends BaseController
     public function createOrder()
     {
         $rules = [
-            'order_type' => 'required|in_list[dine_in,takeaway,delivery]',
+            'order_type' => 'required|in_list[dine_in,takeaway,delivery,counter]',
             'items'      => 'required',
         ];
         if (!$this->validate($rules)) {
@@ -338,14 +338,14 @@ class PosController extends BaseController
     public function checkout()
     {
         if ($g = $this->requirePermission('billing.checkout', 'Collect Payment')) return $g;
-        $orderId    = (int)$this->request->getPost('order_id');
-        $order      = $this->orderModel->find($orderId);
+        $orderId = (int)$this->request->getPost('order_id');
+        $order   = $this->orderModel->find($orderId);
         if (!$order || $order['branch_id'] != $this->session->get('branch_id')) {
             return $this->response->setJSON(['success' => false, 'message' => 'Order not found']);
         }
 
-        // Prevent double billing — an already-paid order crashes on the
-        // invoice UNIQUE(order_id) constraint and returns 500 at the till
+        // Prevent double billing — an already-settled order must not be
+        // charged again (invoice UNIQUE(order_id) would 500 at the till)
         if ($order['payment_status'] === 'paid' || $order['status'] === 'completed') {
             return $this->response->setJSON(['success' => false, 'message' => 'This order has already been billed']);
         }
@@ -355,52 +355,119 @@ class PosController extends BaseController
             return $this->response->setJSON(['success' => false, 'message' => 'Invalid payment data']);
         }
 
-        // Validate each payment against real methods — an arbitrary string
-        // used to hit a MySQL enum error and kill the whole transaction
-        $allowedMethods = ['cash', 'card', 'upi', 'wallet', 'online', 'credit'];
+        $allowedMethods = ['cash', 'card', 'upi', 'wallet', 'online', 'credit', 'net_banking', 'other'];
+
+        // Server-side due — never trust the client for what is still owed.
+        // Only COMPLETED payments count; failed/pending rows are recorded
+        // but never reduce the balance.
+        $totals      = $this->orderModel->paymentTotals($orderId);
+        $total       = $totals['total'];
+        $alreadyPaid = $totals['paid'];
+        $due         = $totals['balance'];
+
+        $rows        = [];
+        $incoming    = 0.0;
+        $hasFailed   = false;
         foreach ($payments as $payment) {
-            if (empty($payment['method']) || !in_array($payment['method'], $allowedMethods, true)
-                || !isset($payment['amount']) || (float)$payment['amount'] <= 0) {
+            $method = (string)($payment['method'] ?? '');
+            $amount = round((float)($payment['amount'] ?? 0), 2);
+            $status = (string)($payment['status'] ?? 'completed');
+            if (!in_array($status, ['completed', 'failed', 'pending'], true)) {
+                $status = 'completed';
+            }
+            if ($amount <= 0 && $status === 'completed') {
+                return $this->response->setJSON(['success' => false, 'message' => 'Invalid payment amount']);
+            }
+            if (!in_array($method, $allowedMethods, true)) {
                 return $this->response->setJSON(['success' => false, 'message' => 'Invalid payment method or amount']);
             }
+            if ($status === 'completed') {
+                $incoming += $amount;
+            } elseif ($status === 'failed') {
+                $hasFailed = true;
+            }
+            $rows[] = [
+                'method'  => $method,
+                'amount'  => $amount,
+                'status'  => $status,
+                'ref'     => $payment['reference'] ?? null,
+            ];
         }
 
-        $totalPaid = array_sum(array_column($payments, 'amount'));
-
-        if ($totalPaid < $order['total_amount']) {
-            return $this->response->setJSON(['success' => false, 'message' => 'Insufficient payment amount']);
+        // Nothing actually collected (all failed / pending) — record the
+        // attempts for audit but do not touch the balance.
+        if ($incoming <= 0) {
+            $db = \Config\Database::connect();
+            $db->transStart();
+            foreach ($rows as $r) {
+                $db->table('payments')->insert([
+                    'order_id'          => $orderId,
+                    'branch_id'         => $order['branch_id'],
+                    'user_id'           => $this->session->get('user_id'),
+                    'amount'            => $r['amount'],
+                    'payment_method'    => $r['method'],
+                    'payment_reference' => $r['ref'],
+                    'status'            => $r['status'],
+                ]);
+            }
+            $db->transComplete();
+            return $this->response->setJSON([
+                'success' => false,
+                'message' => $hasFailed ? 'Payment failed — no amount was collected' : 'No completed payment received',
+            ]);
         }
 
-        $change = max(0, $totalPaid - $order['total_amount']);
+        // Overpayment beyond the due amount is treated as change (cash).
+        $change = max(0, round($incoming - $due, 2));
 
         $db = \Config\Database::connect();
         $db->transStart();
 
-        foreach ($payments as $payment) {
-            // Change is returned against the first payment (usually cash),
-            // not duplicated onto every split-payment row
+        $lastCompletedIdx = -1;
+        foreach ($rows as $i => $r) {
+            if ($r['status'] === 'completed') {
+                $lastCompletedIdx = $i;
+            }
+        }
+        foreach ($rows as $i => $r) {
             $db->table('payments')->insert([
-                'order_id'         => $orderId,
-                'branch_id'        => $order['branch_id'],
-                'user_id'          => $this->session->get('user_id'),
-                'amount'           => $payment['amount'],
-                'payment_method'   => $payment['method'],
-                'payment_reference'=> $payment['reference'] ?? null,
-                'change_returned'  => $change,
-                'status'           => 'completed',
+                'order_id'          => $orderId,
+                'branch_id'         => $order['branch_id'],
+                'user_id'           => $this->session->get('user_id'),
+                'amount'            => $r['amount'],
+                'payment_method'    => $r['method'],
+                'payment_reference' => $r['ref'],
+                'change_returned'   => ($i === $lastCompletedIdx) ? $change : 0,
+                'status'            => $r['status'],
             ]);
         }
 
-        // Complete the order via the shared finish-line (same outcome as
-        // UPI verification): completed status, invoice, feedback token,
-        // table release, loyalty
-        $fin = \App\Libraries\OrderFinalize::complete($db, $orderId, [
-            'payment_status' => 'paid',
-            'paid_amount'    => $totalPaid,
-            'balance_amount' => 0,
-        ]);
-        $invoiceNumber = $fin['invoice_number'];
-        $feedbackToken = $fin['feedback_token'] ?? null;
+        $newPaid = round($alreadyPaid + $incoming, 2);
+        $balance = max(0, round($total - $newPaid, 2));
+
+        if ($balance <= 0) {
+            // Fully settled — run the shared finish-line (invoice, table
+            // release, loyalty, feedback token) exactly as before.
+            $fin = \App\Libraries\OrderFinalize::complete($db, $orderId, [
+                'payment_status' => 'paid',
+                'paid_amount'    => $newPaid,
+                'balance_amount' => 0,
+            ]);
+            $invoiceNumber = $fin['invoice_number'];
+            $feedbackToken = $fin['feedback_token'] ?? null;
+            $finalized     = true;
+        } else {
+            // Partial payment — keep the order OPEN. Kitchen/order status
+            // is untouched; only the money columns move.
+            $this->orderModel->update($orderId, [
+                'payment_status' => 'partial',
+                'paid_amount'    => $newPaid,
+                'balance_amount' => $balance,
+            ]);
+            $invoiceNumber = null;
+            $feedbackToken = null;
+            $finalized     = false;
+        }
 
         $db->transComplete();
 
@@ -409,12 +476,11 @@ class PosController extends BaseController
             return $this->response->setJSON(['success' => false, 'message' => 'Payment could not be saved — please try again']);
         }
 
-        // Auto print bill (result is reported back to the UI; a printer
-        // failure must never silently swallow the bill print)
-        $printResult = $this->_printBill($orderId);
+        // Auto print bill only once the order is fully settled
+        $printResult = $finalized ? $this->_printBill($orderId) : null;
 
-        // Delivery orders: the till needs to see the dispatch state right
-        // after billing — rider assigned? auto or manual? how far?
+        // Delivery orders: the till needs the dispatch state right after
+        // billing (rider assigned? auto or manual? how far?)
         $delivery = null;
         if ($order['order_type'] === 'delivery') {
             $fresh = $this->db->table('orders')
@@ -430,13 +496,18 @@ class PosController extends BaseController
 
         return $this->response->setJSON([
             'success'        => true,
-            'invoice_number' => $invoiceNumber,
+            'finalized'      => $finalized,
+            'partial'        => !$finalized,
+            'paid_amount'    => $newPaid,
+            'balance_amount' => $balance,
+            'remaining'      => $balance,
             'change'         => $change,
+            'invoice_number' => $invoiceNumber,
             'delivery'       => $delivery,
-            'bill_slip_url'  => base_url('pos/slip/bill/' . $orderId),
+            'bill_slip_url'  => $finalized ? base_url('pos/slip/bill/' . $orderId) : null,
             'kot_slip_url'   => base_url('pos/slip/kot/'  . $orderId),
-            'print_url'      => base_url('pos/slip/bill/' . $orderId),
-            'feedback_url'   => base_url('feedback/' . $feedbackToken),
+            'print_url'      => $finalized ? base_url('pos/slip/bill/' . $orderId) : null,
+            'feedback_url'   => $feedbackToken ? base_url('feedback/' . $feedbackToken) : null,
             'print'          => $printResult,
         ]);
     }
@@ -655,8 +726,46 @@ class PosController extends BaseController
     {
         return $this->db->table('orders')
             ->where('branch_id', $this->session->get('branch_id'))
-            ->whereIn('status', ['pending','confirmed','preparing','ready','served'])
+            ->whereIn('status', ['draft', 'pending', 'confirmed', 'preparing', 'ready', 'served', 'dispatched'])
             ->countAllResults();
+    }
+
+    // ----------------------------------------------------------------
+    // Universal Running Orders — one interface for every order type
+    // (dine-in, takeaway, delivery, counter). Kitchen status and payment
+    // status are shown separately; any authorized active order can be
+    // opened and settled (full or partial) without leaving the list.
+    // ----------------------------------------------------------------
+    public function runningOrders()
+    {
+        $data = [
+            'title'      => 'Running Orders',
+            'restaurant' => $this->restaurant,
+            'branch'     => $this->branch,
+            'types'      => [
+                'all'      => 'All',
+                'dine_in'  => 'Dine-In',
+                'takeaway' => 'Takeaway',
+                'delivery' => 'Delivery',
+                'counter'  => 'Counter',
+            ],
+        ];
+        return view('staff/pos/running_orders', $data);
+    }
+
+    public function runningOrdersData()
+    {
+        $type   = (string)($this->request->getGet('type') ?: 'all');
+        $search = trim((string)$this->request->getGet('search'));
+
+        $orders = $this->orderModel->runningOrders((int)$this->session->get('branch_id'), $type, $search);
+        $now    = time();
+        foreach ($orders as &$o) {
+            $o['due'] = max(0, round((float)$o['total_amount'] - (float)$o['paid_sum'], 2));
+            $mins = ($now - strtotime($o['created_at'])) / 60;
+            $o['time_ago'] = $mins < 1 ? 'Just now' : (floor($mins) . 'm ago');
+        }
+        return $this->response->setJSON(['success' => true, 'orders' => $orders]);
     }
 
     public function orderDetail($id)
@@ -681,7 +790,7 @@ class PosController extends BaseController
                       (SELECT COUNT(*) FROM kots WHERE order_id = o.id) as kot_count')
             ->join('tables t', 't.id = o.table_id', 'left')
             ->where('o.branch_id', $this->session->get('branch_id'))
-            ->whereIn('o.status', ['pending','confirmed','preparing','ready','served'])
+            ->whereIn('o.status', ['draft', 'pending', 'confirmed', 'preparing', 'ready', 'served', 'dispatched'])
             ->orderBy('o.created_at', 'ASC')
             ->get()->getResultArray();
 

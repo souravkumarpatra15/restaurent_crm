@@ -5,7 +5,7 @@ $addToId   = $add_to_order_id ?? 0;
 $addToOrder= $existing_order ?? null;
 $taxType = $restaurant['tax_type'] ?? 'exclusive';
 $svcPct  = (float)($restaurant['service_charge_percent'] ?? 0);
-$typeIcons = ['dine_in'=>'fa-chair','takeaway'=>'fa-bag-shopping','delivery'=>'fa-motorcycle'];
+$typeIcons = ['dine_in'=>'fa-chair','takeaway'=>'fa-bag-shopping','delivery'=>'fa-motorcycle','counter'=>'fa-store'];
 ?>
 <style>
 /* Rider dispatch panel (delivery orders) */
@@ -257,8 +257,11 @@ $typeIcons = ['dine_in'=>'fa-chair','takeaway'=>'fa-bag-shopping','delivery'=>'f
   </div>
   <div class="sheet-foot">
     <button onclick="closeSheet('sCheckout','bgCheckout')" style="flex:1;padding:.75rem;border:1.5px solid var(--border);border-radius:var(--radius-sm);background:#fff;font-family:var(--font);font-weight:700;cursor:pointer">Cancel</button>
-    <button id="btnConfirmPay" onclick="processPayment()" style="flex:2.5;padding:.75rem;border:none;border-radius:var(--radius-sm);background:var(--success);color:#fff;font-family:var(--font);font-weight:900;cursor:pointer;font-size:1rem">
-      <i class="fa fa-check"></i> Confirm Payment
+    <button onclick="payLater()" style="flex:1.4;padding:.75rem;border:1.5px solid var(--warning,#F59E0B);border-radius:var(--radius-sm);background:#FFFBEB;color:#92400E;font-family:var(--font);font-weight:800;cursor:pointer;font-size:.9rem">
+      <i class="fa fa-clock"></i> Pay Later
+    </button>
+    <button id="btnConfirmPay" onclick="processPayment()" style="flex:2;padding:.75rem;border:none;border-radius:var(--radius-sm);background:var(--success);color:#fff;font-family:var(--font);font-weight:900;cursor:pointer;font-size:.95rem">
+      <i class="fa fa-check"></i> Pay Now
     </button>
   </div>
 </div>
@@ -929,7 +932,7 @@ async function processPayment(){
       cart=[]; disc={type:'',val:0,amt:0,coupon:''}; lastOid=null; resetSplit(); renderAll();
     } else throw new Error(d.message||'Payment failed');
   } catch(e){ hideLoader(); toast(e.message,'error'); }
-  finally{ btn.disabled=false; btn.innerHTML='<i class="fa fa-check"></i> Confirm Payment'; }
+  finally{ btn.disabled=false; btn.innerHTML='<i class="fa fa-check"></i> Pay Now'; }
 }
 
 async function autoKot(oid){
@@ -1094,6 +1097,18 @@ async function doKot(){
     hideLoader();
     showKotAlert(d.success?'✅ KOT sent to kitchen!':'⚠️ Saved (printer offline)',d.success?'success':'warning');
   } catch(e){hideLoader();showKotAlert('⚠️ '+e.message,'error');}
+}
+async function payLater(){
+  if(cart.length===0){ toast('Cart is empty','error'); return; }
+  closeSheet('sCheckout','bgCheckout');
+  showLoader('Saving order (Pay Later)...');
+  try{
+    if(!lastOid){ const r=await createOrder(); if(!r.success) throw new Error(r.message||'Order failed'); lastOid=r.order_id; }
+    try{ await postF(BASE+'pos/order/print-kot',{order_id:lastOid}); }catch(e){}
+    hideLoader();
+    toast('Order saved — payment pending. Track it in Running Orders.','success');
+    setTimeout(()=>{ window.location.href = BASE+'pos/running-orders'; }, 950);
+  }catch(e){ hideLoader(); toast(e.message||'Could not save order','error'); }
 }
 function showKotAlert(msg,type){
   const clrs={success:'var(--success-l)',warning:'var(--warning-l)',error:'var(--danger-l)'};

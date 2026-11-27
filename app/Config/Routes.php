@@ -262,6 +262,8 @@ $routes->group('pos', ['filter' => 'auth:cashier,waiter,branch_manager,restauran
     $routes->post('table/cancel-booking/(:num)',    'Staff\PosController::cancelTableBooking/$1');
     $routes->get('table/generate-qr/(:num)',        'Staff\PosController::generateTableQr/$1');
     $routes->get('active-orders',                   'Staff\PosController::activeOrders');
+    $routes->get('running-orders',                  'Staff\PosController::runningOrders');
+    $routes->get('running-orders/data',             'Staff\PosController::runningOrdersData');
     $routes->get('table-orders/(:num)',             'Staff\PosController::tableOrders/$1');
     $routes->get('kitchen',                         'Staff\KitchenController::index');
     $routes->post('kitchen/update-status',          'Staff\KitchenController::updateStatus');

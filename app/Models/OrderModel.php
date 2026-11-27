@@ -151,6 +151,70 @@ class OrderModel extends BaseModel
         return $order;
     }
 
+    /**
+     * Universal Running Orders feed — every active order across all types
+     * (dine-in, takeaway, delivery, counter) for a branch, optionally
+     * filtered by type and/or a free-text search. Kitchen (order) status
+     * and payment status are returned SEPARATELY; the caller derives the
+     * due amount from total - completed payments.
+     */
+    public function runningOrders($branchId, $type = 'all', $search = '')
+    {
+        $builder = $this->db->table('orders o')
+            ->select('o.id, o.order_number, o.order_type, o.status, o.payment_status,
+                      o.total_amount, o.paid_amount, o.balance_amount,
+                      o.customer_name, o.customer_phone, o.delivery_status, o.created_at,
+                      t.table_number,
+                      (SELECT COUNT(*) FROM order_items WHERE order_id = o.id) AS items_count,
+                      (SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id = o.id AND status = "completed") AS paid_sum')
+            ->join('tables t', 't.id = o.table_id', 'left')
+            ->where('o.branch_id', $branchId)
+            ->whereIn('o.status', ['draft', 'pending', 'confirmed', 'preparing', 'ready', 'served', 'dispatched'])
+            ->orderBy('o.created_at', 'ASC');
+
+        if ($type !== 'all' && $type !== '') {
+            $builder->where('o.order_type', $type);
+        }
+        if ($search !== '') {
+            $builder->groupStart()
+                ->like('o.order_number', $search)
+                ->orLike('o.customer_name', $search)
+                ->orLike('o.customer_phone', $search)
+                ->groupEnd();
+        }
+
+        return $builder->get()->getResultArray();
+    }
+
+    /**
+     * Server-side payment totals for an order: total, already-paid
+     * (completed payments only), remaining balance and stored status.
+     * Failed / pending payment rows never count toward "paid".
+     */
+    public function paymentTotals($orderId)
+    {
+        $order = $this->find($orderId);
+        if (!$order) {
+            return null;
+        }
+        $paid = (float) $this->db->table('payments')
+            ->where('order_id', $orderId)
+            ->where('status', 'completed')
+            ->select('COALESCE(SUM(amount),0) AS s', false)
+            ->get()->getRowArray()['s'];
+
+        $total   = round((float) $order['total_amount'], 2);
+        $paid    = round($paid, 2);
+        $balance = max(0, round($total - $paid, 2));
+
+        return [
+            'total'          => $total,
+            'paid'           => $paid,
+            'balance'        => $balance,
+            'payment_status' => $order['payment_status'],
+        ];
+    }
+
     public function getDailySummary($branchId, $date = null)
     {
         $date = $date ?: date('Y-m-d');
