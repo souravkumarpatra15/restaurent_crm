@@ -9,6 +9,16 @@ $routes->get('login',                   'Auth\AuthController::login');
 $routes->post('login',                  'Auth\AuthController::doLogin');
 $routes->get('signup',                  'Auth\SignupController::form');
 $routes->post('signup',                 'Auth\SignupController::submit');
+
+// Public payment page (no auth required)
+$routes->get('payment/(:segment)',      'Public\PaymentController::index/$1');
+$routes->post('payment/(:segment)/checkout', 'Public\PaymentController::checkout/$1');
+$routes->get('payment/(:segment)/success',   'Public\PaymentController::success/$1');
+$routes->get('payment/(:segment)/cancel',    'Public\PaymentController::cancel/$1');
+
+// Razorpay webhook (no auth, no CSRF)
+$routes->post('webhook/razorpay',       'Public\PaymentController::webhook');
+
 // Driver self-signup (public link a restaurant shares) — pending until approved
 $routes->get('rider-apply/(:num)',      'Public\RiderApplyController::form/$1');
 $routes->post('rider-apply/(:num)',     'Public\RiderApplyController::submit/$1');
@@ -49,6 +59,21 @@ $routes->group('super', ['filter' => 'auth:super_admin'], function ($routes) {
     $routes->post('subscriptions/record-payment/(:num)', 'Admin\SubscriptionController::recordPayment/$1');
     $routes->post('subscriptions/generate-link/(:num)',  'Admin\SubscriptionController::generatePaymentLink/$1');
     $routes->get('subscriptions/payments/(:num)',         'Admin\SubscriptionController::payments/$1');
+
+    // Payment Management
+    $routes->get('payments',                          'Admin\SubscriptionController::paymentIndex');
+    $routes->get('payments/create',                   'Admin\SubscriptionController::paymentCreate');
+    $routes->post('payments/store',                   'Admin\SubscriptionController::paymentStore');
+    $routes->get('payments/(:num)',                   'Admin\SubscriptionController::paymentView/$1');
+    $routes->post('payments/(:num)/send-reminder',    'Admin\SubscriptionController::paymentSendReminder/$1');
+    $routes->post('payments/(:num)/extend-due',       'Admin\SubscriptionController::paymentExtendDue/$1');
+    $routes->post('payments/(:num)/cancel',           'Admin\SubscriptionController::paymentCancel/$1');
+    $routes->post('payments/(:num)/resend-link',      'Admin\SubscriptionController::paymentResendLink/$1');
+    $routes->get('payments/export',                   'Admin\SubscriptionController::paymentExport');
+
+    // Reminder Settings
+    $routes->get('settings/reminders',                'Admin\SubscriptionController::reminderSettings');
+    $routes->post('settings/reminders/save',          'Admin\SubscriptionController::reminderSettingsSave');
 
     // DinoviX-platform income (delivery fees booked on every driver run)
     $routes->get('fleet-income',                    'Admin\FleetIncomeController::index');
@@ -201,13 +226,15 @@ $routes->group('admin', ['filter' => 'auth:restaurant_admin,branch_manager,super
     $routes->get('inventory',                       'Manager\InventoryController::index');
     $routes->post('inventory/store',                'Manager\InventoryController::store');
     $routes->post('inventory/transaction',          'Manager\InventoryController::transaction');
-$routes->get('inventory/recipes',               'Manager\InventoryController::recipes');
-$routes->get('inventory/recipes/(:num)',        'Manager\InventoryController::recipeEdit/$1');
-$routes->post('inventory/recipes/save',         'Manager\InventoryController::saveRecipe');
+    $routes->get('inventory/recipes',               'Manager\InventoryController::recipes');
+    $routes->get('inventory/recipes/(:num)',        'Manager\InventoryController::recipeEdit/$1');
+    $routes->post('inventory/recipes/save',         'Manager\InventoryController::saveRecipe');
 
-    // Notifications
-    $routes->get('notifications/count',             'Manager\NotificationController::count');
-    $routes->post('notifications/mark-read',        'Manager\NotificationController::markRead');
+    // Billing
+    $routes->get('billing',                      'Manager\BillingController::index');
+    $routes->get('billing/history',             'Manager\BillingController::history');
+    $routes->post('billing/pay/(:num)',         'Manager\BillingController::pay/$1');
+    $routes->get('billing/invoice/(:num)',      'Manager\BillingController::invoice/$1');
 });
 
 // ── POS ──────────────────────────────────────────────────────
@@ -267,7 +294,7 @@ $routes->group('pos', ['filter' => 'auth:cashier,waiter,branch_manager,restauran
     $routes->get('table-orders/(:num)',             'Staff\PosController::tableOrders/$1');
     $routes->get('kitchen',                         'Staff\KitchenController::index');
     $routes->post('kitchen/update-status',          'Staff\KitchenController::updateStatus');
-$routes->post('kitchen/item-status',            'Staff\KitchenController::itemStatus');
+    $routes->post('kitchen/item-status',            'Staff\KitchenController::itemStatus');
     $routes->get('shift/summary',                   'Staff\ShiftController::summary');
     $routes->get('delivery',                        'Staff\DeliveryController::board');
     $routes->get('delivery/riders',                 'Staff\DeliveryController::riders');
@@ -280,7 +307,7 @@ $routes->post('kitchen/item-status',            'Staff\KitchenController::itemSt
     $routes->post('shift/handover',                 'Staff\ShiftController::handover');
     $routes->post('shift/handover-receive/(:num)',  'Staff\ShiftController::handoverReceive/$1');
     $routes->get('shift/handover-slip/(:num)',      'Staff\ShiftController::handoverSlip/$1');
-$routes->get('shift/z-slip/(:num)',             'Staff\ShiftController::zSlip/$1');
+    $routes->get('shift/z-slip/(:num)',             'Staff\ShiftController::zSlip/$1');
 });
 
 // ── DinoviX mobile app (Android WebView suite) ─────────────

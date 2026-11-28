@@ -10,12 +10,12 @@ class Database extends Config
     public string $defaultGroup = 'default';
 
     public array $default = [
-        'DSN'      => 'mysql:host=localhost;dbname=restoCRM;charset=utf8mb4',
+        'DSN'      => '',
         'hostname' => 'localhost',
         'username' => 'root',
         'password' => '',          // ← set your MySQL password here
         'database' => 'restoCRM',
-        'DBDriver' => 'PDO',
+        'DBDriver' => 'MySQLi',
         'DBPrefix' => '',
         'pConnect' => false,
         'DBDebug'  => true,
