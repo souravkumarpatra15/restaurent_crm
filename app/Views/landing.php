@@ -12,6 +12,33 @@
   <link rel="apple-touch-icon" href="<?= base_url('images/apple-touch-icon.png') ?>">
   <meta name="theme-color" content="#0B1E3D">
 
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://www.dinovix.ngwebd.com/#website",
+        "url": "https://www.dinovix.ngwebd.com/",
+        "name": "DinoviX",
+        "description": "Restaurant Management and POS Software",
+        "publisher": {
+          "@id": "https://www.dinovix.ngwebd.com/#organization"
+        },
+        "inLanguage": "en-IN"
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://www.dinovix.ngwebd.com/#organization",
+        "name": "NGWebD Digital Solutions",
+        "url": "https://ngwebd.com/"
+      }
+    ]
+  }
+  </script>
+
+
   <title>Restaurant Management &amp; POS Software in India | DinoviX</title>
   <meta name="description"
         content="Manage your restaurant with DinoviX restaurant software. Get POS billing, QR ordering, KOT, kitchen display, takeaway, delivery and multi-branch management in one platform.">
