@@ -17,7 +17,7 @@ class App extends BaseConfig
      * E.g., http://example.com/
      */
     // Deployments override this via `app.baseURL` in .env (handled by BaseConfig)
-    public string $baseURL = 'http://localhost:8080/';
+    public string $baseURL = 'https://www.dinovix.ngwebd.com/';
 
     /**
      * Allowed Hostnames in the Site URL other than the hostname in the baseURL.
