@@ -47,7 +47,8 @@ class PaymentRequestModel extends Model
     ];
 
     protected $beforeInsert = ['setDefaults'];
-    protected $beforeUpdate = ['updateTimestamps'];
+    // Timestamps are handled by $useTimestamps; a custom callback named
+    // updateTimestamps does not exist and made every update() throw.
 
     protected function setDefaults(array $data): array
     {

@@ -210,6 +210,7 @@
 @keyframes spin { to { transform: rotate(360deg) } }
 </style>
 
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>
 const BASE = '<?= base_url() ?>';
 const RAZORPAY_KEY_ID = '<?= esc($razorpayKeyId) ?>';
@@ -255,6 +256,17 @@ function openRazorpayCheckout(data) {
       <p style="margin-top:.5rem">Opening secure checkout...</p>
     </div>
   `;
+
+  if (typeof Razorpay === 'undefined') {
+    document.getElementById('paymentDetails').innerHTML =
+      '<div style="color:var(--danger);text-align:center;padding:1rem">Razorpay checkout could not load. Check your internet connection or ad blocker, then retry.</div>';
+    return;
+  }
+  if (!data.key_id) {
+    document.getElementById('paymentDetails').innerHTML =
+      '<div style="color:var(--danger);text-align:center;padding:1rem">Razorpay is not configured on the server. Add razorpay.key_id and razorpay.key_secret to .env.</div>';
+    return;
+  }
 
   const options = {
     key: data.key_id,

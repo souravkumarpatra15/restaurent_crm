@@ -77,7 +77,7 @@ class EmailService
     {
         $subject = "DinoviX subscription payment link — {$data['restaurant_name']}";
         $body = $this->wrap(
-            heading('Your DinoviX payment link is ready'),
+            'Your DinoviX payment link is ready',
             '<p>Hello ' . htmlspecialchars($data['customer_name'] ?? 'there') . ',</p>'
             . '<p>Here is the secure payment link for <strong>' . htmlspecialchars($data['restaurant_name'])
             . '</strong> — ' . htmlspecialchars($data['plan_name'] ?? 'subscription')
@@ -99,7 +99,7 @@ class EmailService
     {
         $subject = "DinoviX payment received — {$data['restaurant_name']}";
         $body = $this->wrap(
-            heading('Payment successful'),
+            'Payment successful',
             '<p>Hello ' . htmlspecialchars($data['customer_name'] ?? 'there') . ',</p>'
             . '<p>We received your payment of <strong>' . htmlspecialchars($data['amount'] ?? '')
             . '</strong> for ' . htmlspecialchars($data['restaurant_name'] ?? '') . '.</p>'

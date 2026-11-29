@@ -55,14 +55,14 @@ class WhatsAppService
             // Always obtain the fully configured shared instance from the
             // framework service container — `new CURLRequest()` throws an
             // ArgumentCountError and aborts the whole request.
-            $client = \Config\Services::curlrequest();
+            // CURLRequest has no setOption() in CI 4.7; pass timeout via config.
+            $client = \Config\Services::curlrequest(['timeout' => 30]);
             // MSG91 requires the `authkey` header (not Authorization).
             // Keep Authorization as well for accounts on newer gateways.
             $client->setHeader('authkey', $this->authKey);
             $client->setHeader('Authorization', $this->authKey);
             $client->setHeader('Accept', 'application/json');
             $client->setHeader('Content-Type', 'application/json');
-            $client->setOption(CURLOPT_TIMEOUT, 30);
 
             $response = $client->post($this->baseUrl . '/send', json_encode($payload));
             $result = json_decode($response->getBody(), true);
