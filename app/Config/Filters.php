@@ -18,6 +18,8 @@ class Filters extends BaseConfig
         'secureheaders' => SecureHeaders::class,
         'auth'          => AuthFilter::class,
         'api_auth'      => AuthFilter::class,
+        // Bearer-token guard for the native Android app (/api/v1).
+        'api_v1'        => \App\Filters\ApiAuthFilter::class,
     ];
 
     public array $required = [

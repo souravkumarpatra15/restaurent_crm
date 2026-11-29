@@ -31,6 +31,9 @@ class Routing extends BaseRouting
     public array $routeFiles = [
         APPPATH . 'Config/Routes.php',
         APPPATH . 'Config/TrialLeadRoutes.php',
+        // Mobile API routes. Kept in a separate file so existing web
+        // routes remain byte-for-byte untouched.
+        APPPATH . 'Config/RoutesApi.php',
     ];
 
     /**

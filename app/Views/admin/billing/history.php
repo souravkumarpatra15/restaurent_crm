@@ -158,7 +158,11 @@ async function openPayment(paymentId) {
   try {
     const response = await fetch(BASE + 'admin/billing/pay/' + paymentId, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-TOKEN': '<?= csrf_hash() ?>'
+      }
     });
     const data = await response.json();
     if (!data.success) throw new Error(data.error || 'Failed to load payment');

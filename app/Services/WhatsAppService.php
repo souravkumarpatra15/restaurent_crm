@@ -2,8 +2,6 @@
 
 namespace App\Services;
 
-use CodeIgniter\HTTP\CURLRequest;
-
 class WhatsAppService
 {
     protected string $authKey;
@@ -53,8 +51,16 @@ class WhatsAppService
         ];
 
         try {
-            $client = new CURLRequest();
+            // CURLRequest requires (config, response, request) arguments.
+            // Always obtain the fully configured shared instance from the
+            // framework service container — `new CURLRequest()` throws an
+            // ArgumentCountError and aborts the whole request.
+            $client = \Config\Services::curlrequest();
+            // MSG91 requires the `authkey` header (not Authorization).
+            // Keep Authorization as well for accounts on newer gateways.
+            $client->setHeader('authkey', $this->authKey);
             $client->setHeader('Authorization', $this->authKey);
+            $client->setHeader('Accept', 'application/json');
             $client->setHeader('Content-Type', 'application/json');
             $client->setOption(CURLOPT_TIMEOUT, 30);
 
@@ -76,7 +82,9 @@ class WhatsAppService
                 'error' => $result['message'] ?? 'Unknown error',
                 'response' => $result,
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            // ArgumentCountError/TypeError are Error, not Exception. A failed
+            // notification must never abort saving a subscription payment.
             log_message('error', 'WhatsApp send exception: ' . $e->getMessage());
             return [
                 'success' => false,
