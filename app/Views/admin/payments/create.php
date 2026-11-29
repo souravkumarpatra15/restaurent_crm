@@ -46,6 +46,7 @@
             <label class="form-label">Billing Cycle <span class="req">*</span></label>
             <select class="form-control" name="billing_cycle" id="billingCycle" required onchange="updateAmount()">
               <option value="monthly">Monthly</option>
+              <option value="quarterly">Quarterly</option>
               <option value="yearly">Yearly</option>
             </select>
           </div>
@@ -107,9 +108,14 @@
         <label class="checkbox-wrapper">
           <input type="checkbox" name="send_notification" value="1" id="sendNotification" checked>
           <span class="checkmark"></span>
-          Send WhatsApp payment link notification to customer
+          Send WhatsApp / Email payment link notification to customer
         </label>
-        <p style="font-size:.75rem;color:var(--text-muted);margin-top:.5rem">Requires MSG91 WhatsApp integration to be configured.</p>
+        <p style="font-size:.75rem;color:var(--text-muted);margin-top:.5rem">Requires MSG91 WhatsApp or SMTP email to be configured. The link is always shown after creation, so you can share it manually if sending fails.</p>
+        <label class="checkbox-wrapper" style="margin-top:.75rem">
+          <input type="checkbox" name="force_new" value="1">
+          <span class="checkmark"></span>
+          Create a new request even if an active one already exists
+        </label>
       </div>
     </div>
 
@@ -146,7 +152,8 @@ function updateAmount() {
 
   const option = planSelect.options[planSelect.selectedIndex];
   if (option && option.value) {
-    const price = cycleSelect.value === 'yearly' ? option.dataset.yearly : option.dataset.monthly;
+    let price = cycleSelect.value === 'yearly' ? option.dataset.yearly : option.dataset.monthly;
+    if (cycleSelect.value === 'quarterly') price = parseFloat(price) * 3;
     amountInput.value = parseFloat(price).toFixed(2);
   }
 }

@@ -38,13 +38,14 @@ class SubscriptionRenewalScheduler extends BaseCommand
         $this->razorpayService = new RazorpayService();
         $this->whatsAppService = new WhatsAppService();
 
-        $dryRun = CLI::getOption('dry-run', false);
+        $dryRun = CLI::getOption('dry-run') !== null;
         $daysAheadRaw = CLI::getOption('days-ahead');
-        $daysAhead = (int)$daysAheadRaw;
-        if ($daysAhead === 0 && $daysAheadRaw !== '0' && $daysAheadRaw !== 0) {
+        $daysAhead = $daysAheadRaw !== null ? (int)$daysAheadRaw : 7;
+        if ($daysAhead <= 0) {
             $daysAhead = 7;
         }
-        $limit = (int)CLI::getOption('limit', 100);
+        $limitRaw = CLI::getOption('limit');
+        $limit = $limitRaw !== null ? (int)$limitRaw : 100;
 
         CLI::write('Subscription Renewal Scheduler', 'green');
         CLI::write('=============================', 'green');
@@ -112,8 +113,9 @@ class SubscriptionRenewalScheduler extends BaseCommand
      */
     protected function processRenewal(array $restaurant, bool $dryRun): string
     {
-        $restaurantId = $restaurant['id'];
-        $planId = $restaurant['plan_id'];
+        $restaurantId = (int)$restaurant['id'];
+        $planId = (int)$restaurant['plan_id'];
+        $cycle = $restaurant['billing_cycle'] ?: 'monthly';
 
         // Get plan details
         $plan = $this->planModel->find($planId);
@@ -122,13 +124,18 @@ class SubscriptionRenewalScheduler extends BaseCommand
             return 'failed';
         }
 
+        $amount = $cycle === 'yearly' ? (float)$plan['price_yearly'] : (float)$plan['price_monthly'];
+        $dueDate = $restaurant['next_billing_date'];
+
         // Check if already has a pending payment request for this billing cycle
+        // (payment_requests has no `type` column — identify renewals by the
+        // description prefix + matching due date).
         $existing = \Config\Database::connect()->table('payment_requests')
             ->where('restaurant_id', $restaurantId)
             ->where('plan_id', $planId)
-            ->where('type', 'renewal')
             ->where('status', 'pending')
-            ->where('due_date', $restaurant['next_billing_date'])
+            ->where('due_date', $dueDate)
+            ->where('description LIKE', 'Subscription renewal%')
             ->countAllResults();
 
         if ($existing > 0) {
@@ -137,20 +144,17 @@ class SubscriptionRenewalScheduler extends BaseCommand
         }
 
         // Check if restaurant is active
-        if ($restaurant['is_active'] !== 1) {
+        if ((int)$restaurant['is_active'] !== 1) {
             $restaurant['skip_reason'] = "Restaurant is not active (is_active={$restaurant['is_active']})";
             return 'skipped';
         }
 
         // Get WhatsApp number
-        $whatsapp = $restaurant['whatsapp'] ?? $restaurant['phone'] ?? null;
+        $whatsapp = $restaurant['whatsapp'] ?: ($restaurant['phone'] ?: null);
         if (!$whatsapp) {
             $restaurant['fail_reason'] = 'No WhatsApp/phone number configured';
             return 'failed';
         }
-
-        $amount = (float)$plan['price'];
-        $dueDate = $restaurant['next_billing_date'];
 
         if ($dryRun) {
             CLI::write("  [DRY RUN] Would create payment request for {$restaurant['name']} - ₹{$amount} due {$dueDate}", 'yellow');
@@ -161,14 +165,15 @@ class SubscriptionRenewalScheduler extends BaseCommand
         $token = bin2hex(random_bytes(24));
         $tokenHash = hash('sha256', $token);
         $expiresAt = date('Y-m-d H:i:s', strtotime($dueDate . ' +7 days'));
+        $db = \Config\Database::connect();
 
         $paymentData = [
             'restaurant_id'      => $restaurantId,
             'plan_id'            => $planId,
-            'type'               => 'renewal',
+            'billing_cycle'      => $cycle,
             'amount'             => $amount,
             'currency'           => 'INR',
-            'customer_name'      => $restaurant['owner_name'] ?? $restaurant['name'],
+            'customer_name'      => $restaurant['name'],
             'customer_email'     => $restaurant['email'],
             'customer_whatsapp'  => $whatsapp,
             'due_date'           => $dueDate,
@@ -176,42 +181,39 @@ class SubscriptionRenewalScheduler extends BaseCommand
             'expires_at'         => $expiresAt,
             'status'             => 'pending',
             'description'        => "Subscription renewal for {$plan['name']} plan",
-            'metadata'           => json_encode([
-                'auto_generated' => true,
-                'billing_cycle'  => $restaurant['billing_cycle'] ?? 'monthly',
-            ]),
+            'created_at'         => date('Y-m-d H:i:s'),
+            'updated_at'         => date('Y-m-d H:i:s'),
         ];
 
-        $paymentRequestId = \Config\Database::connect()->table('payment_requests')->insert($paymentData);
+        $db->table('payment_requests')->insert($paymentData);
+        $paymentRequestId = (int)$db->insertID();
 
-        if (!$paymentRequestId) {
+        if ($paymentRequestId <= 0) {
             $restaurant['fail_reason'] = 'Failed to create payment request';
             return 'failed';
         }
 
-        // Generate Razorpay order
+        // Generate Razorpay order (best-effort; public page retries if it fails)
         $order = $this->razorpayService->createOrder([
-            'amount'          => (int)($amount * 100), // in paise
-            'currency'        => 'INR',
-            'receipt'         => "renewal_{$paymentRequestId}",
-            'partial_payment' => false,
-            'notes'           => [
+            'amount'   => $amount,
+            'currency' => 'INR',
+            'receipt'  => "renewal_{$paymentRequestId}",
+            'notes'    => [
                 'payment_request_id' => $paymentRequestId,
-                'type'               => 'renewal',
                 'restaurant_id'      => $restaurantId,
             ],
         ]);
 
-        if (isset($order['id'])) {
-            \Config\Database::connect()->table('payment_requests')
+        if (!empty($order['success']) && !empty($order['order_id'])) {
+            $db->table('payment_requests')
                 ->where('id', $paymentRequestId)
-                ->update(['razorpay_order_id' => $order['id']]);
+                ->update(['razorpay_order_id' => $order['order_id']]);
         }
 
-        // Send renewal reminder via WhatsApp
+        // Send renewal reminder via WhatsApp (best-effort)
         $paymentLink = base_url('payment/' . $token);
         $variables = [
-            $restaurant['owner_name'] ?? $restaurant['name'],
+            $restaurant['name'],
             $restaurant['name'],
             $plan['name'],
             '₹' . number_format($amount, 2),
@@ -226,35 +228,10 @@ class SubscriptionRenewalScheduler extends BaseCommand
             log_message('warning', "Failed to send renewal WhatsApp to {$restaurant['name']}: {$result['error']}");
         }
 
-        // Update restaurant next_billing_date after renewal
-        $this->updateNextBillingDate($restaurant, $plan);
+        // NOTE: next_billing_date is intentionally NOT advanced here. It moves
+        // only after the payment is verified (SubscriptionService), otherwise a
+        // failed payment would silently skip a billing cycle.
 
         return 'created';
-    }
-
-    /**
-     * Update restaurant next_billing_date after renewal
-     */
-    protected function updateNextBillingDate(array $restaurant, array $plan): void
-    {
-        $currentDate = new \DateTime($restaurant['next_billing_date']);
-        $cycle = $restaurant['billing_cycle'] ?? 'monthly';
-
-        switch ($cycle) {
-            case 'yearly':
-                $currentDate->modify('+1 year');
-                break;
-            case 'quarterly':
-                $currentDate->modify('+3 months');
-                break;
-            case 'monthly':
-            default:
-                $currentDate->modify('+1 month');
-                break;
-        }
-
-        $this->restaurantModel->update($restaurant['id'], [
-            'next_billing_date' => $currentDate->format('Y-m-d'),
-        ]);
     }
 }

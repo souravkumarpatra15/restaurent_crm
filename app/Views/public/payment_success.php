@@ -45,7 +45,7 @@
   <div class="card">
     <div class="success-icon"><i class="fa fa-check"></i></div>
     <h1>Payment Successful!</h1>
-    <p class="subtitle">Your subscription payment has been received. We're verifying the transaction now.</p>
+    <p class="subtitle">Your subscription payment has been received and your subscription is now active.</p>
 
     <div class="details">
       <div class="detail-row">
@@ -54,7 +54,7 @@
       </div>
       <div class="detail-row">
         <span class="detail-label">Plan</span>
-        <span class="detail-value"><?= esc($request['plan_name'] ?? 'N/A') ?></span>
+        <span class="detail-value"><?= esc($payment['plan_name'] ?? $request['plan_name'] ?? 'N/A') ?></span>
       </div>
       <div class="detail-row">
         <span class="detail-label">Amount Paid</span>
@@ -62,12 +62,18 @@
       </div>
       <div class="detail-row">
         <span class="detail-label">Billing Cycle</span>
-        <span class="detail-value"><?= ucfirst($request['billing_cycle']) ?></span>
+        <span class="detail-value"><?= esc(ucfirst($request['billing_cycle'])) ?></span>
       </div>
       <div class="detail-row">
         <span class="detail-label">Subscription Valid Until</span>
-        <span class="detail-value"><?= date('d M Y', strtotime($request['period_end'] ?? date('Y-m-d', strtotime('+1 month')))) ?></span>
+        <span class="detail-value"><?= date('d M Y', strtotime($payment['period_end'] ?? $request['period_end'] ?? date('Y-m-d', strtotime('+1 month')))) ?></span>
       </div>
+      <?php if (!empty($payment['payment_reference'])): ?>
+      <div class="detail-row">
+        <span class="detail-label">Transaction ID</span>
+        <span class="detail-value" style="font-family:monospace;font-size:.75rem"><?= esc($payment['payment_reference']) ?></span>
+      </div>
+      <?php endif; ?>
     </div>
 
     <a href="<?= base_url('login') ?>" class="btn" target="_blank">

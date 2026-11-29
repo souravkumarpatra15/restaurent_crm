@@ -33,8 +33,9 @@ class PaymentReminderScheduler extends BaseCommand
         $this->reminderLogModel = new PaymentReminderLogModel();
         $this->restaurantModel = new RestaurantModel();
         $this->whatsAppService = new WhatsAppService();
-        $dryRun = CLI::getOption('dry-run', false);
-        $limit = (int)CLI::getOption('limit', 100);
+        $dryRun = CLI::getOption('dry-run') !== null;
+        $limitRaw = CLI::getOption('limit');
+        $limit = $limitRaw !== null ? (int)$limitRaw : 100;
 
         CLI::write('Payment Reminder Scheduler', 'green');
         CLI::write('==========================', 'green');

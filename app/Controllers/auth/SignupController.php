@@ -176,77 +176,99 @@ class SignupController extends BaseController
     }
 
     /**
-     * Create pending registration with payment request for direct payment
+     * Create pending registration with payment request for direct payment.
+     *
+     * The restaurant row is created FIRST (in a `pending` subscription state)
+     * so the payment_requests.restaurant_id foreign key always references a
+     * real row. The subscription is NOT activated until the webhook verifies
+     * the payment; only then does completeRegistration() flip it to `active`.
      */
     protected function createDirectPaymentRegistration($db, $name, $slug, $city, $type, $email, $phone, $plan, $ownerName, $password, $billingCycle, $amount): array
     {
-        // Generate secure token for payment link
-        $token = bin2hex(random_bytes(24));
+        // 1) Create the restaurant in a pending (unpaid) state.
+        $db->table('restaurants')->insert([
+            'plan_id'             => (int)$plan['id'],
+            'name'                => $name,
+            'slug'                => $slug,
+            'booking_slug'        => substr($slug, 0, 90),
+            'restaurant_type'     => $type,
+            'email'               => $email,
+            'phone'               => $phone,
+            'city'                => $city ?: null,
+            'currency'            => 'INR',
+            'currency_symbol'     => '₹',
+            'timezone'            => 'Asia/Kolkata',
+            'tax_type'            => 'exclusive',
+            'default_tax_percent' => 5.00,
+            'billing_prefix'      => strtoupper(substr($this->makeSlug($name), 0, 2)) ?: 'DV',
+            'billing_counter'     => 1,
+            'kot_prefix'          => 'KOT',
+            'kot_counter'         => 1,
+            'theme_color'         => '#FD5A01',
+            'receipt_header'      => "Welcome to {$name}",
+            'receipt_footer'      => 'Thank you. Visit again!',
+            'subscription_status' => 'pending',
+            'trial_ends_at'       => null,
+            'billing_cycle'       => $billingCycle,
+            'is_active'           => 0,
+            'created_at'          => date('Y-m-d H:i:s'),
+            'updated_at'          => date('Y-m-d H:i:s'),
+        ]);
+        $restaurantId = (int)$db->insertID();
+
+        if ($restaurantId <= 0) {
+            throw new \RuntimeException('Failed to create restaurant during signup');
+        }
+
+        // 2) Create the owner user + setup (branch, tables, menu) up-front so
+        //    the account is ready the moment payment is verified.
+        $this->createRestaurantSetup($db, $restaurantId, $name, $slug, $email, $phone, $city, $ownerName, $password);
+
+        // 3) Create the payment request against the REAL restaurant id.
+        $token     = bin2hex(random_bytes(24));
         $tokenHash = hash('sha256', $token);
 
-        // Create payment request (restaurant doesn't exist yet)
-        // We'll create a temporary payment request with restaurant_id = 0 and link it after payment
-        $periodEnd = $billingCycle === 'yearly'
-            ? date('Y-m-d', strtotime('+1 year'))
-            : date('Y-m-d', strtotime('+1 month'));
-
         $db->table('payment_requests')->insert([
-            'restaurant_id'      => 0, // Will be updated after payment
+            'restaurant_id'      => $restaurantId,
             'plan_id'            => (int)$plan['id'],
             'secure_token_hash'  => $tokenHash,
             'amount'             => $amount,
             'currency'           => 'INR',
             'billing_cycle'      => $billingCycle,
-            'due_date'           => date('Y-m-d', strtotime('+7 days')), // 7 days to pay
+            'due_date'           => date('Y-m-d', strtotime('+7 days')),
             'status'             => 'pending',
             'description'        => 'New restaurant registration - ' . $plan['name'] . ' (' . $billingCycle . ')',
             'customer_name'      => $ownerName ?: $name . ' Owner',
             'customer_email'     => $email,
             'customer_whatsapp'  => $phone,
+            'internal_note'      => json_encode(['signup' => true, 'restaurant_id' => $restaurantId]),
             'expires_at'         => date('Y-m-d H:i:s', strtotime('+7 days')),
             'created_at'         => date('Y-m-d H:i:s'),
             'updated_at'         => date('Y-m-d H:i:s'),
         ]);
         $paymentRequestId = (int)$db->insertID();
 
-        // Store registration data in session or temp table for completion after payment
-        // For now, store in payment request notes as JSON
-        $registrationData = [
-            'name'           => $name,
-            'slug'           => $slug,
-            'city'           => $city,
-            'type'           => $type,
-            'email'          => $email,
-            'phone'          => $phone,
-            'owner_name'     => $ownerName,
-            'password'       => password_hash($password, PASSWORD_BCRYPT),
-            'plan_id'        => (int)$plan['id'],
-            'billing_cycle'  => $billingCycle,
-        ];
-
-        $db->table('payment_requests')->where('id', $paymentRequestId)
-            ->update(['internal_note' => json_encode($registrationData)]);
-
-        // Create Razorpay order
+        // 4) Best-effort Razorpay order (public page retries if this fails).
         $orderResult = $this->razorpayService->createOrder([
             'amount'   => $amount,
             'currency' => 'INR',
             'receipt'  => 'signup_' . $paymentRequestId,
             'notes'    => [
                 'payment_request_id' => $paymentRequestId,
-                'type' => 'new_registration',
+                'restaurant_id'      => $restaurantId,
+                'type'               => 'new_registration',
             ],
         ]);
-
         if ($orderResult['success']) {
             $db->table('payment_requests')->where('id', $paymentRequestId)
                 ->update(['razorpay_order_id' => $orderResult['order_id']]);
         }
 
         return [
-            'success' => true,
-            'token' => $token,
+            'success'            => true,
+            'token'              => $token,
             'payment_request_id' => $paymentRequestId,
+            'restaurant_id'      => $restaurantId,
         ];
     }
 
@@ -263,60 +285,60 @@ class SignupController extends BaseController
             return ['success' => false, 'error' => 'Payment not verified'];
         }
 
-        if ($request['restaurant_id'] > 0) {
-            return ['success' => true, 'message' => 'Restaurant already exists'];
+        // The restaurant row was created at signup time in `pending` state.
+        $restaurantId = (int) $request['restaurant_id'];
+        if ($restaurantId <= 0) {
+            return ['success' => false, 'error' => 'Payment request has no restaurant'];
         }
 
-        $registrationData = json_decode($request['internal_note'] ?? '{}', true);
-        if (!$registrationData) {
-            return ['success' => false, 'error' => 'Registration data not found'];
+        $restaurant = $db->table('restaurants')->where('id', $restaurantId)->get()->getRowArray();
+        if (!$restaurant) {
+            return ['success' => false, 'error' => 'Restaurant not found'];
         }
+
+        // Idempotent: already active → nothing to do.
+        if ($restaurant['subscription_status'] === 'active') {
+            return ['success' => true, 'restaurant_id' => $restaurantId, 'message' => 'Already active'];
+        }
+
+        $cycle = $request['billing_cycle'] ?: 'monthly';
+        $periodEnd = \App\Services\SubscriptionService::addCycle(date('Y-m-d'), $cycle);
 
         $db->transStart();
 
-        // Create restaurant
-        $trialEndsAt = null; // No trial for direct payment
-        $db->table('restaurants')->insert([
-            'plan_id'             => $registrationData['plan_id'],
-            'name'                => $registrationData['name'],
-            'slug'                => $registrationData['slug'],
-            'booking_slug'        => substr($registrationData['slug'], 0, 90),
-            'restaurant_type'     => $registrationData['type'],
-            'email'               => $registrationData['email'],
-            'phone'               => $registrationData['phone'],
-            'city'                => $registrationData['city'] ?: null,
-            'currency'            => 'INR',
-            'currency_symbol'     => '₹',
-            'timezone'            => 'Asia/Kolkata',
-            'tax_type'            => 'exclusive',
-            'default_tax_percent' => 5.00,
-            'billing_prefix'      => strtoupper(substr($this->makeSlug($registrationData['name']), 0, 2)) ?: 'DV',
-            'billing_counter'     => 1,
-            'kot_prefix'          => 'KOT',
-            'kot_counter'         => 1,
-            'theme_color'         => '#FF6B35',
-            'receipt_header'      => "Welcome to {$registrationData['name']}",
-            'receipt_footer'      => 'Thank you. Visit again!',
-            'subscription_status' => 'active',
-            'trial_ends_at'       => null,
+        $db->table('restaurants')->where('id', $restaurantId)->update([
+            'subscription_status'    => 'active',
+            'trial_ends_at'          => null,
             'subscription_starts_at' => date('Y-m-d H:i:s'),
-            'subscription_ends_at'   => $request['period_end'] ?? date('Y-m-d', strtotime('+1 month')),
-            'billing_cycle'       => $registrationData['billing_cycle'],
-            'next_billing_date'   => $request['period_end'] ?? date('Y-m-d', strtotime('+1 month')),
-            'is_active'           => 1,
-            'created_at'          => date('Y-m-d H:i:s'),
-            'updated_at'          => date('Y-m-d H:i:s'),
+            'subscription_ends_at'   => $periodEnd,
+            'billing_cycle'          => $cycle,
+            'next_billing_date'      => $periodEnd,
+            'is_active'              => 1,
+            'updated_at'             => date('Y-m-d H:i:s'),
         ]);
-        $restaurantId = (int)$db->insertID();
 
-        // Create restaurant setup
-        $this->createRestaurantSetup($db, $restaurantId, $registrationData['name'], $registrationData['slug'],
-            $registrationData['email'], $registrationData['phone'], $registrationData['city'],
-            $registrationData['owner_name'], '', $registrationData['password']);
+        // Record the subscription payment (idempotent per transaction)
+        $existing = $db->table('subscription_payments')
+            ->where('restaurant_id', $restaurantId)
+            ->where('payment_reference', $request['razorpay_payment_id'])
+            ->get()->getRowArray();
 
-        // Update payment request with restaurant_id
-        $db->table('payment_requests')->where('id', $paymentRequestId)
-            ->update(['restaurant_id' => $restaurantId]);
+        if (!$existing) {
+            $db->table('subscription_payments')->insert([
+                'restaurant_id'     => $restaurantId,
+                'plan_id'           => (int)$request['plan_id'],
+                'amount'            => $request['amount'],
+                'payment_method'    => $request['payment_method'] ?: 'razorpay',
+                'payment_reference' => $request['razorpay_payment_id'],
+                'billing_cycle'     => $cycle,
+                'period_start'      => date('Y-m-d'),
+                'period_end'        => $periodEnd,
+                'status'            => 'paid',
+                'paid_at'           => $request['paid_at'] ?: date('Y-m-d H:i:s'),
+                'notes'             => 'New registration payment via public link #' . $paymentRequestId,
+                'created_at'        => date('Y-m-d H:i:s'),
+            ]);
+        }
 
         $db->transComplete();
 
@@ -324,12 +346,13 @@ class SignupController extends BaseController
             return ['success' => false, 'error' => 'Failed to complete registration'];
         }
 
-        // Send WhatsApp confirmation
+        // Send WhatsApp confirmation (best-effort)
         if ($this->whatsAppService->isConfigured()) {
-            $this->whatsAppService->sendPaymentSuccess($registrationData['phone'], [
-                'customer_name'       => $registrationData['owner_name'] ?: $registrationData['name'] . ' Owner',
-                'restaurant_name'     => $registrationData['name'],
-                'plan_name'           => $db->table('saas_plans')->where('id', $registrationData['plan_id'])->get()->getRowArray()['name'] ?? '',
+            $plan = $db->table('saas_plans')->where('id', $request['plan_id'])->get()->getRowArray();
+            $this->whatsAppService->sendPaymentSuccess($request['customer_whatsapp'] ?: $restaurant['phone'], [
+                'customer_name'       => $request['customer_name'] ?: $restaurant['name'],
+                'restaurant_name'     => $restaurant['name'],
+                'plan_name'           => $plan['name'] ?? '',
                 'amount'              => '₹' . number_format($request['amount'], 2),
                 'transaction_id'      => $request['razorpay_payment_id'],
                 'subscription_status' => 'active',

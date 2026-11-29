@@ -8,9 +8,9 @@
     </div>
     <div style="display:flex;gap:.5rem">
       <a href="<?= base_url('super/payments') ?>" class="btn btn-sm btn-outline"><i class="fa fa-arrow-left"></i> Back</a>
-      <?php if (in_array($payment['status'], ['draft', 'pending'])): ?>
-      <button onclick="copyPaymentLink()" class="btn btn-sm btn-primary"><i class="fa fa-copy"></i> Copy Link</button>
+      <?php if (in_array($payment['status'], ['draft', 'pending', 'failed', 'expired'])): ?>
       <button onclick="sendReminder()" class="btn btn-sm btn-outline" style="color:var(--info)"><i class="fa fa-bell"></i> Send Reminder</button>
+      <button onclick="cancelPayment()" class="btn btn-sm btn-outline" style="color:var(--danger)"><i class="fa fa-ban"></i> Cancel Request</button>
       <?php endif; ?>
     </div>
   </div>
@@ -23,14 +23,22 @@
   <div class="card" style="margin-bottom:1.5rem;background:linear-gradient(135deg,#FFF4EF 0%,#FFE8E0 100%);border-color:#FFD8BE">
     <div style="padding:1.5rem">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem">
-        <div>
+        <div style="flex:1;min-width:220px">
           <div style="font-size:.7rem;font-weight:700;text-transform:uppercase;color:var(--primary);margin-bottom:.25rem">Public Payment Link</div>
+          <?php if (!empty($paymentLink)): ?>
           <div id="paymentLinkDisplay" style="font-family:monospace;font-size:.85rem;color:#1E293B;word-break:break-all"><?= esc($paymentLink) ?></div>
+          <?php else: ?>
+          <div id="paymentLinkDisplay" style="font-family:monospace;font-size:.85rem;color:#B91C1C;word-break:break-all">No active link — click Regenerate to mint a fresh working link.</div>
+          <?php endif; ?>
         </div>
-        <div style="display:flex;gap:.5rem">
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+          <?php if (!empty($paymentLink)): ?>
           <button onclick="copyPaymentLink()" class="btn btn-sm btn-success"><i class="fa fa-copy"></i> Copy</button>
           <a href="<?= $paymentLink ?>" target="_blank" class="btn btn-sm btn-outline" style="color:var(--primary)"><i class="fa fa-external-link"></i> Open</a>
-          <?php if (in_array($payment['status'], ['draft', 'pending'])): ?>
+          <a href="https://wa.me/?text=<?= rawurlencode('Your DinoviX subscription payment link: ' . $paymentLink) ?>" target="_blank" class="btn btn-sm btn-outline" style="color:#25D366"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>
+          <a href="mailto:?subject=<?= rawurlencode('DinoviX subscription payment — ' . ($payment['restaurant_name'] ?? '')) ?>&body=<?= rawurlencode('Please pay your DinoviX subscription using this secure link: ' . $paymentLink) ?>" class="btn btn-sm btn-outline"><i class="fa fa-envelope"></i> Email</a>
+          <?php endif; ?>
+          <?php if (in_array($payment['status'], ['draft', 'pending', 'failed', 'expired'])): ?>
           <button onclick="regenerateLink()" class="btn btn-sm btn-warning"><i class="fa fa-rotate-left"></i> Regenerate</button>
           <?php endif; ?>
         </div>
@@ -165,8 +173,22 @@ const BASE   = '<?= base_url() ?>';
 const PAYMENT_ID = <?= $payment['id'] ?>;
 
 function copyPaymentLink() {
-  const link = document.getElementById('paymentLinkDisplay').textContent.trim();
+  const el = document.getElementById('paymentLinkDisplay');
+  const link = el.textContent.trim();
+  if (!link || link.indexOf('No active link') === 0) { showToast('No active link — regenerate first', 'error'); return; }
   navigator.clipboard.writeText(link).then(() => showToast('Link copied', 'success'));
+}
+
+function cancelPayment() {
+  if (!confirm('Cancel this payment request? The public link will stop working.')) return;
+  fetch(BASE + 'super/payments/' + PAYMENT_ID + '/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
+    body: new URLSearchParams({ [CSRF_N]: CSRF_V })
+  }).then(r => r.json()).then(d => {
+    if (d.success) { showToast('Payment request cancelled', 'success'); setTimeout(() => location.reload(), 800); }
+    else showToast(d.error || 'Failed', 'error');
+  });
 }
 
 function sendReminder() {

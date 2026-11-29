@@ -96,6 +96,9 @@
     <a href="<?= base_url('super/subscriptions') ?>" class="nav-item <?= active('super/subscriptions*') ?>">
       <i class="fa fa-credit-card"></i><span>Subscriptions</span>
     </a>
+    <a href="<?= base_url('super/payments') ?>" class="nav-item <?= active('super/payments*') ?>">
+      <i class="fa fa-money-bill-transfer"></i><span>Subscription Payments</span>
+    </a>
     <div class="nav-section">ANALYTICS</div>
     <a href="<?= base_url('super/fleet-income') ?>" class="nav-item <?= active('super/fleet-income*') ?>">
       <i class="fa fa-wallet"></i><span>DinoviX Income</span>
@@ -178,6 +181,9 @@
     <?php if (can_access('expenses.manage') || can_access('inventory.manage') || can_access('delivery.manage') || can_access('coupons.manage') || can_access('upi.verify')): ?>
     <div class="nav-section">FINANCE</div>
     <?php endif; ?>
+    <a href="<?= base_url('admin/billing') ?>" class="nav-item <?= active('admin/billing*') ?>">
+      <i class="fa fa-receipt"></i><span>Subscription &amp; Billing</span>
+    </a>
     <?php if (can_access('expenses.manage')): ?>
     <a href="<?= base_url('admin/expenses') ?>" class="nav-item <?= active('admin/expenses*') ?>">
       <i class="fa fa-wallet"></i><span>Expenses</span>

@@ -9,6 +9,7 @@ use App\Models\RestaurantModel;
 use App\Models\PlanModel;
 use App\Services\RazorpayService;
 use App\Services\WhatsAppService;
+use App\Services\EmailService;
 
 class SubscriptionController extends BaseController
 {
@@ -18,18 +19,20 @@ class SubscriptionController extends BaseController
     protected PlanModel $planModel;
     protected RazorpayService $razorpayService;
     protected WhatsAppService $whatsAppService;
+    protected EmailService $emailService;
 
     public function __construct()
     {
         $this->paymentRequestModel = new PaymentRequestModel();
-        $this->reminderLogModel = new PaymentReminderLogModel();
-        $this->restaurantModel = new RestaurantModel();
-        $this->planModel = new PlanModel();
-        $this->razorpayService = new RazorpayService();
-        $this->whatsAppService = new WhatsAppService();
+        $this->reminderLogModel    = new PaymentReminderLogModel();
+        $this->restaurantModel     = new RestaurantModel();
+        $this->planModel           = new PlanModel();
+        $this->razorpayService     = new RazorpayService();
+        $this->whatsAppService     = new WhatsAppService();
+        $this->emailService        = new EmailService();
     }
 
-    // ─── SUBSCRIPTIONS (existing) ──────────────────────────────────────
+    // ─── SUBSCRIPTIONS ─────────────────────────────────────────────────
 
     public function index()
     {
@@ -55,7 +58,8 @@ class SubscriptionController extends BaseController
         ];
         foreach ($subs as $s) {
             if ($s['subscription_status'] === 'active') {
-                $stats['mrr'] += $s['billing_cycle'] === 'yearly' ? $s['price_yearly'] / 12 : $s['price_monthly'];
+                $stats['mrr'] += $s['billing_cycle'] === 'yearly' ? $s['price_yearly'] / 12
+                    : ($s['billing_cycle'] === 'quarterly' ? $s['price_monthly'] * 3 / 3 : $s['price_monthly']);
             }
         }
 
@@ -67,7 +71,11 @@ class SubscriptionController extends BaseController
             ->where('r.subscription_ends_at <=', date('Y-m-d', strtotime('+7 days')))
             ->get()->getResultArray();
 
-        $plans = $db->table('saas_plans')->where('is_active', 1)->orderBy('sort_order', 'ASC')->get()->getResultArray();
+        $plans    = $db->table('saas_plans')->where('is_active', 1)->orderBy('sort_order', 'ASC')->get()->getResultArray();
+        $plansJs  = [];
+        foreach ($plans as $p) {
+            $plansJs[$p['id']] = ['price_monthly' => $p['price_monthly'], 'price_yearly' => $p['price_yearly']];
+        }
 
         return view('admin/subscriptions/index', [
             'pageTitle' => 'Subscriptions',
@@ -75,6 +83,7 @@ class SubscriptionController extends BaseController
             'stats'     => $stats,
             'expiring'  => $expiring,
             'plans'     => $plans,
+            'plansJs'   => $plansJs,
             'filter'    => $filter,
             'userName'  => session('user_name'),
             'userRole'  => session('role_slug'),
@@ -97,42 +106,35 @@ class SubscriptionController extends BaseController
             'updated_at'           => date('Y-m-d H:i:s'),
         ]);
 
-        if ($status === 'active') {
-            $plan   = $db->table('saas_plans')->where('id', $planId)->get()->getRowArray();
-            $amount = $cycle === 'yearly' ? $plan['price_yearly'] : $plan['price_monthly'];
-            $db->table('subscription_payments')->insert([
-                'restaurant_id'  => $id,
-                'plan_id'        => $planId,
-                'amount'         => $amount,
-                'billing_cycle'  => $cycle,
-                'period_start'   => date('Y-m-d'),
-                'period_end'     => $ends,
-                'status'         => 'paid',
-                'payment_method' => 'manual',
-                'paid_at'        => date('Y-m-d H:i:s'),
-                'notes'          => 'Plan change by super admin',
-                'created_at'     => date('Y-m-d H:i:s'),
-            ]);
-        }
-
         return $this->response->setJSON(['success' => true]);
     }
 
+    /**
+     * Record a manual (offline) payment and activate the subscription.
+     * This is an admin-declared payment, never a Razorpay verification.
+     */
     public function recordPayment($id)
     {
         $db      = \Config\Database::connect();
         $planId  = $this->request->getPost('plan_id');
         $cycle   = $this->request->getPost('billing_cycle') ?? 'monthly';
-        $amount  = (float)$this->request->getPost('amount');
+        $amount  = (float) $this->request->getPost('amount');
         $method  = $this->request->getPost('payment_method') ?? 'cash';
-        $ref     = $this->request->getPost('payment_reference') ?: null;
+        $ref     = $this->request->getPost('payment_reference') ?: ('MANUAL-' . strtoupper(bin2hex(random_bytes(4))));
         $notes   = $this->request->getPost('notes') ?: null;
         $paidAt  = $this->request->getPost('paid_at') ?: date('Y-m-d');
 
-        $periodEnd = $cycle === 'yearly'
-            ? date('Y-m-d', strtotime('+1 year'))
-            : date('Y-m-d', strtotime('+1 month'));
+        $restaurant = $db->table('restaurants')->where('id', $id)->get()->getRowArray();
+        if (!$restaurant) {
+            return $this->response->setJSON(['success' => false, 'message' => 'Restaurant not found']);
+        }
 
+        $currentEnd = $restaurant['subscription_ends_at'] ?? null;
+        $periodEnd  = ($currentEnd && strtotime($currentEnd) > time())
+            ? \App\Services\SubscriptionService::addCycle($currentEnd, $cycle)
+            : \App\Services\SubscriptionService::addCycle(date('Y-m-d'), $cycle);
+
+        $db->transStart();
         $db->table('subscription_payments')->insert([
             'restaurant_id'     => $id,
             'plan_id'           => $planId,
@@ -147,16 +149,21 @@ class SubscriptionController extends BaseController
             'notes'             => $notes,
             'created_at'        => date('Y-m-d H:i:s'),
         ]);
-
         $db->table('restaurants')->where('id', $id)->update([
-            'plan_id'              => $planId,
-            'subscription_status'  => 'active',
-            'billing_cycle'        => $cycle,
-            'subscription_ends_at' => $periodEnd,
-            'next_billing_date'    => $periodEnd,
-            'payment_link_token'   => null,
-            'updated_at'           => date('Y-m-d H:i:s'),
+            'plan_id'                => $planId,
+            'subscription_status'    => 'active',
+            'billing_cycle'          => $cycle,
+            'subscription_ends_at'   => $periodEnd,
+            'next_billing_date'      => $periodEnd,
+            'payment_link_token'     => null,
+            'payment_link_expires_at'=> null,
+            'updated_at'             => date('Y-m-d H:i:s'),
         ]);
+        $db->transComplete();
+
+        if ($db->transStatus() === false) {
+            return $this->response->setJSON(['success' => false, 'message' => 'Failed to record payment']);
+        }
 
         return $this->response->setJSON([
             'success'    => true,
@@ -165,19 +172,71 @@ class SubscriptionController extends BaseController
         ]);
     }
 
+    /**
+     * Legacy quick-link button on the subscriptions table. Now creates a real
+     * payment_requests row (persisting the raw token) instead of writing an
+     * unusable token onto the restaurants table.
+     */
     public function generatePaymentLink($id)
     {
-        $db    = \Config\Database::connect();
-        $token = bin2hex(random_bytes(24));
-        $db->table('restaurants')->where('id', $id)->update([
-            'payment_link_token'      => $token,
-            'payment_link_expires_at' => date('Y-m-d H:i:s', strtotime('+48 hours')),
-            'updated_at'              => date('Y-m-d H:i:s'),
+        $restaurant = $this->restaurantModel->find($id);
+        if (!$restaurant) {
+            return $this->response->setJSON(['success' => false, 'error' => 'Restaurant not found']);
+        }
+
+        $planId = (int) ($restaurant['plan_id'] ?? 0);
+        $cycle  = $restaurant['billing_cycle'] ?? 'monthly';
+        $plan   = $this->planModel->find($planId);
+        if (!$plan) {
+            return $this->response->setJSON(['success' => false, 'error' => 'Restaurant has no valid plan']);
+        }
+
+        $amount = $cycle === 'yearly' ? $plan['price_yearly'] : $plan['price_monthly'];
+
+        [$token, $tokenHash] = PaymentRequestModel::generateToken();
+        $dueDate = date('Y-m-d', strtotime('+7 days'));
+
+        $db = \Config\Database::connect();
+        $db->table('payment_requests')->insert([
+            'restaurant_id'     => $id,
+            'plan_id'           => $planId,
+            'secure_token_hash' => $tokenHash,
+            'amount'            => $amount,
+            'currency'          => 'INR',
+            'billing_cycle'     => $cycle,
+            'due_date'          => $dueDate,
+            'status'            => 'pending',
+            'description'       => "Subscription renewal — {$plan['name']} ({$cycle})",
+            'customer_name'     => $restaurant['name'],
+            'customer_email'    => $restaurant['email'],
+            'customer_whatsapp' => $restaurant['whatsapp'] ?: $restaurant['phone'],
+            'created_by'        => session('user_id'),
+            'expires_at'        => date('Y-m-d H:i:s', strtotime($dueDate . ' +7 days')),
+            'created_at'        => date('Y-m-d H:i:s'),
+            'updated_at'        => date('Y-m-d H:i:s'),
         ]);
-        $rest = $db->table('restaurants')->where('id', $id)->get()->getRowArray();
+        $requestId = (int) $db->insertID();
+
+        // Best-effort Razorpay order; the public page retries if this fails.
+        $order = $this->razorpayService->createOrder([
+            'amount'   => $amount,
+            'currency' => 'INR',
+            'receipt'  => 'payreq_' . $requestId,
+            'notes'    => ['payment_request_id' => $requestId, 'restaurant_id' => $id],
+        ]);
+        if ($order['success']) {
+            $db->table('payment_requests')->where('id', $requestId)
+                ->update(['razorpay_order_id' => $order['order_id']]);
+        }
+
         $link = base_url('payment/' . $token);
-        log_message('info', 'Payment link for restaurant ' . $id . ': ' . $link);
-        return $this->response->setJSON(['success' => true, 'link' => $link, 'email' => $rest['email'] ?? '']);
+
+        return $this->response->setJSON([
+            'success' => true,
+            'link'    => $link,
+            'email'   => $restaurant['email'] ?? '',
+            'request_id' => $requestId,
+        ]);
     }
 
     public function payments($id)
@@ -201,7 +260,7 @@ class SubscriptionController extends BaseController
 
     public function activate($id)
     {
-        \Config\Database::connect()->table('restaurants')->where('id', $id)
+        \Config.Database::connect()->table('restaurants')->where('id', $id)
             ->update(['subscription_status' => 'active', 'updated_at' => date('Y-m-d H:i:s')]);
         return $this->response->setJSON(['success' => true]);
     }
@@ -210,63 +269,58 @@ class SubscriptionController extends BaseController
     {
         $db   = \Config\Database::connect();
         $rest = $db->table('restaurants')->where('id', $id)->get()->getRowArray();
-        log_message('info', 'Renewal reminder: ' . ($rest['email'] ?? 'unknown'));
-        return $this->response->setJSON(['success' => true, 'message' => 'Reminder sent to ' . ($rest['email'] ?? '')]);
+
+        $pending = $this->paymentRequestModel->getPendingForRestaurant($id);
+        if (empty($pending)) {
+            return $this->response->setJSON(['success' => false, 'message' => 'No pending payment request to remind about']);
+        }
+
+        $result = $this->sendPaymentReminder((int) $pending[0]['id'], 'manual');
+
+        return $this->response->setJSON([
+            'success' => $result['success'],
+            'message' => $result['success']
+                ? 'Reminder sent to ' . ($rest['whatsapp'] ?: $rest['email'] ?: 'customer')
+                : ($result['error'] ?? 'Reminder failed'),
+        ]);
     }
 
     // ─── PAYMENT MANAGEMENT ────────────────────────────────────────────
 
     public function paymentIndex()
     {
-        $tab = $this->request->getGet('tab') ?? 'all';
-        $page = (int)($this->request->getGet('page') ?? 1);
+        $tab    = $this->request->getGet('tab') ?? 'all';
+        $page   = max(1, (int) ($this->request->getGet('page') ?? 1));
         $perPage = 25;
         $offset = ($page - 1) * $perPage;
 
         $filters = [
-            'status'       => $this->request->getGet('status'),
-            'restaurant_id'=> $this->request->getGet('restaurant_id'),
-            'plan_id'      => $this->request->getGet('plan_id'),
-            'date_from'    => $this->request->getGet('date_from'),
-            'date_to'      => $this->request->getGet('date_to'),
-            'due_from'     => $this->request->getGet('due_from'),
-            'due_to'       => $this->request->getGet('due_to'),
-            'search'       => $this->request->getGet('search'),
-            'limit'        => $perPage,
-            'offset'       => $offset,
+            'status'        => $this->request->getGet('status'),
+            'restaurant_id' => $this->request->getGet('restaurant_id'),
+            'plan_id'       => $this->request->getGet('plan_id'),
+            'date_from'     => $this->request->getGet('date_from'),
+            'date_to'       => $this->request->getGet('date_to'),
+            'due_from'      => $this->request->getGet('due_from'),
+            'due_to'        => $this->request->getGet('due_to'),
+            'search'        => $this->request->getGet('search'),
+            'limit'         => $perPage,
+            'offset'        => $offset,
         ];
 
-        // Apply tab filter
         switch ($tab) {
-            case 'pending':
-                $filters['status'] = 'pending';
-                break;
-            case 'paid':
-                $filters['status'] = 'paid';
-                break;
-            case 'failed':
-                $filters['status'] = 'failed';
-                break;
-            case 'overdue':
-                $filters['status'] = 'pending';
-                $filters['due_to'] = date('Y-m-d');
-                break;
-            case 'expired':
-                $filters['status'] = 'expired';
-                break;
-            case 'draft':
-                $filters['status'] = 'draft';
-                break;
-            case 'cancelled':
-                $filters['status'] = 'cancelled';
-                break;
+            case 'pending':   $filters['status'] = 'pending'; break;
+            case 'paid':      $filters['status'] = 'paid'; break;
+            case 'failed':    $filters['status'] = 'failed'; break;
+            case 'overdue':   $filters['status'] = 'pending'; $filters['due_to'] = date('Y-m-d'); break;
+            case 'expired':   $filters['status'] = 'expired'; break;
+            case 'draft':     $filters['status'] = 'draft'; break;
+            case 'cancelled': $filters['status'] = 'cancelled'; break;
         }
 
-        $payments = $this->paymentRequestModel->getFiltered($filters);
-        $total = $this->paymentRequestModel->countFiltered($filters);
-        $totalPages = ceil($total / $perPage);
+        $payments   = $this->paymentRequestModel->getFiltered($filters);
+        $total      = $this->paymentRequestModel->countFiltered($filters);
+        $totalPages = max(1, (int) ceil($total / $perPage));
 
-        // Stats for tabs
         $stats = [
             'all'       => $this->paymentRequestModel->countFiltered([]),
             'draft'     => $this->paymentRequestModel->countFiltered(['status' => 'draft']),
@@ -278,55 +332,62 @@ class SubscriptionController extends BaseController
             'cancelled' => $this->paymentRequestModel->countFiltered(['status' => 'cancelled']),
         ];
 
-        // Revenue stats
         $db = \Config\Database::connect();
-        $revenue = $db->table('payment_requests')->where('status', 'paid')->selectSum('amount')->get()->getRowArray()['amount'] ?? 0;
-        $pendingAmount = $db->table('payment_requests')->whereIn('status', ['pending', 'draft'])->selectSum('amount')->get()->getRowArray()['amount'] ?? 0;
-        $overdueAmount = $db->table('payment_requests')
-            ->where('status', 'pending')
-            ->where('due_date <', date('Y-m-d'))
-            ->selectSum('amount')->get()->getRowArray()['amount'] ?? 0;
+        $revenue       = (float) ($db->table('payment_requests')->where('status', 'paid')->selectSum('amount')->get()->getRowArray()['amount'] ?? 0);
+        $pendingAmount = (float) ($db->table('payment_requests')->whereIn('status', ['pending', 'draft'])->selectSum('amount')->get()->getRowArray()['amount'] ?? 0);
+        $failedAmount  = (float) ($db->table('payment_requests')->where('status', 'failed')->selectSum('amount')->get()->getRowArray()['amount'] ?? 0);
+        $overdueAmount = (float) ($db->table('payment_requests')
+            ->where('status', 'pending')->where('due_date <', date('Y-m-d'))
+            ->selectSum('amount')->get()->getRowArray()['amount'] ?? 0);
+
+        // Subscription KPIs from real rows
+        $activeSubs   = $db->table('restaurants')->where('subscription_status', 'active')->countAllResults();
+        $expiredSubs  = $db->table('restaurants')->whereIn('subscription_status', ['expired', 'cancelled'])->countAllResults();
 
         $restaurants = $db->table('restaurants')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
-        $plans = $db->table('saas_plans')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
+        $plans       = $db->table('saas_plans')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
 
         return view('admin/payments/index', [
-            'pageTitle'   => 'Payment Management',
-            'payments'    => $payments,
-            'total'       => $total,
-            'page'        => $page,
-            'totalPages'  => $totalPages,
-            'tab'         => $tab,
-            'filters'     => $filters,
-            'stats'       => $stats,
-            'revenue'     => $revenue,
+            'pageTitle'     => 'Payment Management',
+            'payments'      => $payments,
+            'total'         => $total,
+            'page'          => $page,
+            'totalPages'    => $totalPages,
+            'tab'           => $tab,
+            'filters'       => $filters,
+            'stats'         => $stats,
+            'revenue'       => $revenue,
             'pendingAmount' => $pendingAmount,
+            'failedAmount'  => $failedAmount,
             'overdueAmount' => $overdueAmount,
-            'restaurants' => $restaurants,
-            'plans'       => $plans,
-            'userName'    => session('user_name'),
-            'userRole'    => session('role_slug'),
+            'activeSubs'    => $activeSubs,
+            'expiredSubs'   => $expiredSubs,
+            'restaurants'   => $restaurants,
+            'plans'         => $plans,
+            'userName'      => session('user_name'),
+            'userRole'      => session('role_slug'),
         ]);
     }
 
     public function paymentCreate()
     {
-        $restaurantId = (int)$this->request->getGet('restaurant_id');
-        $restaurants = \Config\Database::connect()->table('restaurants')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
-        $plans = \Config\Database::connect()->table('saas_plans')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
+        $restaurantId = (int) $this->request->getGet('restaurant_id');
+        $db = \Config\Database::connect();
+        $restaurants = $db->table('restaurants')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
+        $plans       = $db->table('saas_plans')->where('is_active', 1)->orderBy('name')->get()->getResultArray();
 
         $selectedRestaurant = null;
         if ($restaurantId) {
-            $selectedRestaurant = \Config\Database::connect()->table('restaurants')->where('id', $restaurantId)->get()->getRowArray();
+            $selectedRestaurant = $db->table('restaurants')->where('id', $restaurantId)->get()->getRowArray();
         }
 
         return view('admin/payments/create', [
-            'pageTitle'        => 'Create Payment Request',
-            'restaurants'      => $restaurants,
-            'plans'            => $plans,
+            'pageTitle'          => 'Create Payment Request',
+            'restaurants'        => $restaurants,
+            'plans'              => $plans,
             'selectedRestaurant' => $selectedRestaurant,
-            'userName'         => session('user_name'),
-            'userRole'         => session('role_slug'),
+            'userName'           => session('user_name'),
+            'userRole'           => session('role_slug'),
         ]);
     }
 
@@ -334,111 +395,107 @@ class SubscriptionController extends BaseController
     {
         $db = \Config\Database::connect();
 
-        $restaurantId = (int)$this->request->getPost('restaurant_id');
-        $planId = (int)$this->request->getPost('plan_id');
-        $amount = (float)$this->request->getPost('amount');
-        $billingCycle = $this->request->getPost('billing_cycle') ?? 'monthly';
-        $dueDate = $this->request->getPost('due_date');
-        $description = $this->request->getPost('description');
-        $customerName = $this->request->getPost('customer_name');
-        $customerEmail = $this->request->getPost('customer_email');
+        $restaurantId     = (int) $this->request->getPost('restaurant_id');
+        $planId           = (int) $this->request->getPost('plan_id');
+        $amount           = (float) $this->request->getPost('amount');
+        $billingCycle     = $this->request->getPost('billing_cycle') ?: 'monthly';
+        $dueDate          = $this->request->getPost('due_date');
+        $description      = $this->request->getPost('description');
+        $customerName     = $this->request->getPost('customer_name');
+        $customerEmail    = $this->request->getPost('customer_email');
         $customerWhatsApp = $this->request->getPost('customer_whatsapp');
-        $internalNote = $this->request->getPost('internal_note');
-        $sendNotification = $this->request->getPost('send_notification') ? 1 : 0;
+        $internalNote     = $this->request->getPost('internal_note');
+        $sendNotification = (bool) $this->request->getPost('send_notification');
+        $forceNew         = (bool) $this->request->getPost('force_new');
 
         if (!$restaurantId || !$planId || !$amount || !$dueDate) {
             return redirect()->back()->withInput()->with('error', 'Please fill all required fields');
         }
 
         $restaurant = $db->table('restaurants')->where('id', $restaurantId)->get()->getRowArray();
-        $plan = $db->table('saas_plans')->where('id', $planId)->get()->getRowArray();
-
+        $plan       = $db->table('saas_plans')->where('id', $planId)->get()->getRowArray();
         if (!$restaurant || !$plan) {
             return redirect()->back()->withInput()->with('error', 'Invalid restaurant or plan');
         }
 
-        // Generate secure token
-        $token = bin2hex(random_bytes(24));
-        $tokenHash = hash('sha256', $token);
+        // Prevent accidental duplicate active requests for the same plan/cycle
+        if (!$forceNew) {
+            $dup = $this->paymentRequestModel->findActiveDuplicate($restaurantId, $planId, $billingCycle);
+            if ($dup) {
+                return redirect()->to(base_url('super/payments/' . $dup['id']))
+                    ->with('error', 'An active payment request already exists for this restaurant/plan/cycle (#'
+                        . $dup['id'] . '). Open it to copy or resend the link, or tick "Create a new request anyway".');
+            }
+        }
 
-        // Default customer info from restaurant
-        $customerName = $customerName ?: $restaurant['name'];
-        $customerEmail = $customerEmail ?: $restaurant['email'];
-        $customerWhatsApp = $customerWhatsApp ?: $restaurant['whatsapp'] ?? $restaurant['phone'];
+        [$token, $tokenHash] = PaymentRequestModel::generateToken();
 
-        $periodEnd = $billingCycle === 'yearly'
-            ? date('Y-m-d', strtotime('+1 year'))
-            : date('Y-m-d', strtotime('+1 month'));
+        $customerName     = $customerName ?: $restaurant['name'];
+        $customerEmail    = $customerEmail ?: $restaurant['email'];
+        $customerWhatsApp = $customerWhatsApp ?: ($restaurant['whatsapp'] ?: $restaurant['phone']);
 
         $db->transStart();
-
         $db->table('payment_requests')->insert([
-            'restaurant_id'      => $restaurantId,
-            'plan_id'            => $planId,
-            'secure_token_hash'  => $tokenHash,
-            'amount'             => $amount,
-            'currency'           => 'INR',
-            'billing_cycle'      => $billingCycle,
-            'due_date'           => $dueDate,
-            'status'             => 'pending',
-            'description'        => $description ?: "Subscription payment - {$plan['name']} ({$billingCycle})",
-            'customer_name'      => $customerName,
-            'customer_email'     => $customerEmail,
-            'customer_whatsapp'  => $customerWhatsApp,
-            'internal_note'      => $internalNote,
-            'created_by'         => session('user_id'),
-            'expires_at'         => date('Y-m-d H:i:s', strtotime($dueDate . ' +7 days')),
-            'created_at'         => date('Y-m-d H:i:s'),
-            'updated_at'         => date('Y-m-d H:i:s'),
+            'restaurant_id'     => $restaurantId,
+            'plan_id'           => $planId,
+            'secure_token_hash' => $tokenHash,
+            'amount'            => $amount,
+            'currency'          => 'INR',
+            'billing_cycle'     => $billingCycle,
+            'due_date'          => $dueDate,
+            'status'            => 'pending',
+            'description'       => $description ?: "Subscription payment — {$plan['name']} ({$billingCycle})",
+            'customer_name'     => $customerName,
+            'customer_email'    => $customerEmail,
+            'customer_whatsapp' => $customerWhatsApp,
+            'internal_note'     => $internalNote,
+            'created_by'        => session('user_id'),
+            'expires_at'        => date('Y-m-d H:i:s', strtotime($dueDate . ' +7 days')),
+            'created_at'        => date('Y-m-d H:i:s'),
+            'updated_at'        => date('Y-m-d H:i:s'),
         ]);
-        $paymentRequestId = (int)$db->insertID();
+        $paymentRequestId = (int) $db->insertID();
 
-        // Create Razorpay order
-        $orderResult = $this->razorpayService->createOrder([
+        $order = $this->razorpayService->createOrder([
             'amount'   => $amount,
             'currency' => 'INR',
             'receipt'  => 'payreq_' . $paymentRequestId,
-            'notes'    => [
-                'payment_request_id' => $paymentRequestId,
-                'restaurant_id'      => $restaurantId,
-            ],
+            'notes'    => ['payment_request_id' => $paymentRequestId, 'restaurant_id' => $restaurantId],
         ]);
-
-        if ($orderResult['success']) {
+        if ($order['success']) {
             $db->table('payment_requests')->where('id', $paymentRequestId)
-                ->update(['razorpay_order_id' => $orderResult['order_id']]);
+                ->update(['razorpay_order_id' => $order['order_id']]);
         }
-
         $db->transComplete();
 
         if ($db->transStatus() === false) {
             return redirect()->back()->withInput()->with('error', 'Failed to create payment request');
         }
 
-        // Send notification if requested
-        if ($sendNotification && $this->whatsAppService->isConfigured()) {
-            $this->sendPaymentLinkNotification($paymentRequestId);
+        $link = base_url('payment/' . $token);
+
+        if ($sendNotification) {
+            $this->sendPaymentLinkNotification($paymentRequestId, $token);
         }
 
-        $link = base_url('payment/' . $token);
+        // The raw token is unrecoverable after this response, so hand it to the
+        // detail page exactly once via flash session.
+        session()->setFlashdata('payment_link_' . $paymentRequestId, $link);
+
         return redirect()->to(base_url('super/payments/' . $paymentRequestId))
-            ->with('success', 'Payment request created. Link: ' . $link);
+            ->with('success', 'Payment request created. Public link: ' . $link);
     }
 
     public function paymentView($id)
     {
         $payment = $this->paymentRequestModel->getWithDetails($id);
-
         if (!$payment) {
             return redirect()->to(base_url('super/payments'))->with('error', 'Payment request not found');
         }
 
-        // Get reminder logs
         $reminders = $this->reminderLogModel->where('payment_request_id', $id)
-            ->orderBy('scheduled_at', 'DESC')
-            ->findAll();
+            ->orderBy('scheduled_at', 'DESC')->findAll();
 
-        // Get subscription payments
         $subPayments = \Config\Database::connect()->table('subscription_payments sp')
             ->select('sp.*, p.name as plan_name')
             ->join('saas_plans p', 'p.id=sp.plan_id', 'left')
@@ -446,56 +503,50 @@ class SubscriptionController extends BaseController
             ->orderBy('sp.created_at', 'DESC')
             ->get()->getResultArray();
 
-        $paymentLink = base_url('payment/' . $this->getTokenFromHash($payment['secure_token_hash']));
+        // The raw token is only recoverable while the request is unpaid and we
+        // still have it in session (set right after creation). Otherwise the
+        // admin uses "Regenerate" to mint a fresh working link.
+        $paymentLink = session()->getFlashdata('payment_link_' . $id) ?: null;
 
         return view('admin/payments/view', [
-            'pageTitle'    => 'Payment Request #' . $id,
-            'payment'      => $payment,
-            'reminders'    => $reminders,
-            'subPayments'  => $subPayments,
-            'paymentLink'  => $paymentLink,
-            'userName'     => session('user_name'),
-            'userRole'     => session('role_slug'),
+            'pageTitle'   => 'Payment Request #' . $id,
+            'payment'     => $payment,
+            'reminders'   => $reminders,
+            'subPayments' => $subPayments,
+            'paymentLink' => $paymentLink,
+            'userName'    => session('user_name'),
+            'userRole'    => session('role_slug'),
         ]);
     }
 
     public function paymentSendReminder($id)
     {
         $payment = $this->paymentRequestModel->find($id);
-
         if (!$payment) {
             return $this->response->setJSON(['success' => false, 'error' => 'Payment request not found']);
         }
-
-        $result = $this->sendPaymentReminder($id, 'manual');
-
-        return $this->response->setJSON($result);
+        return $this->response->setJSON($this->sendPaymentReminder($id, 'manual'));
     }
 
     public function paymentExtendDue($id)
     {
         $newDueDate = $this->request->getPost('new_due_date');
-
         if (!$newDueDate) {
             return $this->response->setJSON(['success' => false, 'error' => 'New due date required']);
         }
 
         $payment = $this->paymentRequestModel->find($id);
-
         if (!$payment) {
             return $this->response->setJSON(['success' => false, 'error' => 'Payment request not found']);
         }
-
         if ($payment['status'] === 'paid') {
             return $this->response->setJSON(['success' => false, 'error' => 'Cannot extend due date for paid request']);
         }
 
-        $expiresAt = date('Y-m-d H:i:s', strtotime($newDueDate . ' +7 days'));
-
         $this->paymentRequestModel->update($id, [
-            'due_date'    => $newDueDate,
-            'expires_at'  => $expiresAt,
-            'status'      => 'pending',
+            'due_date'   => $newDueDate,
+            'expires_at' => date('Y-m-d H:i:s', strtotime($newDueDate . ' +7 days')),
+            'status'     => 'pending',
         ]);
 
         return $this->response->setJSON(['success' => true, 'message' => 'Due date extended to ' . date('d M Y', strtotime($newDueDate))]);
@@ -504,59 +555,55 @@ class SubscriptionController extends BaseController
     public function paymentCancel($id)
     {
         $payment = $this->paymentRequestModel->find($id);
-
         if (!$payment) {
             return $this->response->setJSON(['success' => false, 'error' => 'Payment request not found']);
         }
-
         if ($payment['status'] === 'paid') {
             return $this->response->setJSON(['success' => false, 'error' => 'Cannot cancel paid request']);
         }
 
         $this->paymentRequestModel->update($id, ['status' => 'cancelled']);
-
         return $this->response->setJSON(['success' => true, 'message' => 'Payment request cancelled']);
     }
 
+    /**
+     * Rotate the secure token and return a brand-new working public link.
+     */
     public function paymentResendLink($id)
     {
         $payment = $this->paymentRequestModel->find($id);
-
         if (!$payment) {
             return $this->response->setJSON(['success' => false, 'error' => 'Payment request not found']);
         }
-
         if ($payment['status'] === 'paid') {
             return $this->response->setJSON(['success' => false, 'error' => 'Payment already completed']);
         }
 
-        // Generate new token
-        $token = bin2hex(random_bytes(24));
-        $tokenHash = hash('sha256', $token);
-        $expiresAt = date('Y-m-d H:i:s', strtotime('+48 hours'));
-
+        [$token, $tokenHash] = PaymentRequestModel::generateToken();
         $this->paymentRequestModel->update($id, [
             'secure_token_hash' => $tokenHash,
-            'expires_at'        => $expiresAt,
+            'expires_at'        => date('Y-m-d H:i:s', strtotime('+7 days')),
             'status'            => 'pending',
         ]);
 
-        $link = base_url('payment/' . $token);
-
-        return $this->response->setJSON(['success' => true, 'link' => $link, 'message' => 'New payment link generated']);
+        return $this->response->setJSON([
+            'success' => true,
+            'link'    => base_url('payment/' . $token),
+            'message' => 'New payment link generated',
+        ]);
     }
 
     public function paymentExport()
     {
         $filters = [
-            'status'       => $this->request->getGet('status'),
-            'restaurant_id'=> $this->request->getGet('restaurant_id'),
-            'plan_id'      => $this->request->getGet('plan_id'),
-            'date_from'    => $this->request->getGet('date_from'),
-            'date_to'      => $this->request->getGet('date_to'),
-            'due_from'     => $this->request->getGet('due_from'),
-            'due_to'       => $this->request->getGet('due_to'),
-            'search'       => $this->request->getGet('search'),
+            'status'        => $this->request->getGet('status'),
+            'restaurant_id' => $this->request->getGet('restaurant_id'),
+            'plan_id'       => $this->request->getGet('plan_id'),
+            'date_from'     => $this->request->getGet('date_from'),
+            'date_to'       => $this->request->getGet('date_to'),
+            'due_from'      => $this->request->getGet('due_from'),
+            'due_to'        => $this->request->getGet('due_to'),
+            'search'        => $this->request->getGet('search'),
         ];
 
         $payments = $this->paymentRequestModel->getFiltered(array_merge($filters, ['limit' => 10000]));
@@ -567,33 +614,19 @@ class SubscriptionController extends BaseController
 
         $output = fopen('php://output', 'w');
         fputcsv($output, ['ID', 'Restaurant', 'Plan', 'Amount', 'Currency', 'Billing Cycle', 'Due Date', 'Status', 'Customer Name', 'Customer Email', 'Customer WhatsApp', 'Razorpay Order ID', 'Razorpay Payment ID', 'Created By', 'Created At', 'Paid At']);
-
         foreach ($payments as $p) {
             fputcsv($output, [
-                $p['id'],
-                $p['restaurant_name'],
-                $p['plan_name'],
-                $p['amount'],
-                $p['currency'],
-                $p['billing_cycle'],
-                $p['due_date'],
-                $p['status'],
-                $p['customer_name'],
-                $p['customer_email'],
-                $p['customer_whatsapp'],
-                $p['razorpay_order_id'],
-                $p['razorpay_payment_id'],
-                $p['created_by_name'],
-                $p['created_at'],
-                $p['paid_at'],
+                $p['id'], $p['restaurant_name'], $p['plan_name'], $p['amount'], $p['currency'],
+                $p['billing_cycle'], $p['due_date'], $p['status'], $p['customer_name'],
+                $p['customer_email'], $p['customer_whatsapp'], $p['razorpay_order_id'],
+                $p['razorpay_payment_id'], $p['created_by_name'], $p['created_at'], $p['paid_at'],
             ]);
         }
-
         fclose($output);
         exit;
     }
 
-    // ─── REMINDER SETTINGS ────────────────────────────────────────────
+    // ─── REMINDER SETTINGS ─────────────────────────────────────────────
 
     public function reminderSettings()
     {
@@ -627,7 +660,6 @@ class SubscriptionController extends BaseController
             'whatsapp_template_overdue'        => 'payment_overdue',
             'whatsapp_template_success'        => 'payment_success',
         ];
-
         foreach ($defaults as $key => $value) {
             if (!isset($settingsMap[$key])) {
                 $settingsMap[$key] = $value;
@@ -646,7 +678,6 @@ class SubscriptionController extends BaseController
     {
         $db = \Config\Database::connect();
         $db->transStart();
-
         $keys = [
             'reminder_enabled', 'reminder_intervals', 'reminder_daily_limit',
             'reminder_retry_limit', 'reminder_quiet_start', 'reminder_quiet_end',
@@ -654,7 +685,6 @@ class SubscriptionController extends BaseController
             'whatsapp_template_reminder', 'whatsapp_template_due_today',
             'whatsapp_template_overdue', 'whatsapp_template_success',
         ];
-
         foreach ($keys as $key) {
             $value = $this->request->getPost($key);
             if ($value !== null) {
@@ -664,23 +694,17 @@ class SubscriptionController extends BaseController
                 );
             }
         }
-
         $db->transComplete();
-
-        return redirect()->to(base_url('super/settings/reminders'))
-            ->with('success', 'Reminder settings saved');
+        return redirect()->to(base_url('super/settings/reminders'))->with('success', 'Reminder settings saved');
     }
 
-    // ─── HELPER METHODS ────────────────────────────────────────────────
+    // ─── HELPERS ───────────────────────────────────────────────────────
 
-    protected function getTokenFromHash(string $hash): string
-    {
-        // We can't reverse the hash, so we'd need to store the token or generate a new one
-        // For display purposes, we return a masked version
-        return '••••••••••••••••••••••••';
-    }
-
-    protected function sendPaymentLinkNotification(int $paymentRequestId): array
+    /**
+     * Send the payment-link notification over WhatsApp (preferred) and email.
+     * A WhatsApp failure never discards the link: the caller keeps it.
+     */
+    protected function sendPaymentLinkNotification(int $paymentRequestId, string $token = null): array
     {
         $payment = $this->paymentRequestModel->find($paymentRequestId);
         if (!$payment) {
@@ -690,33 +714,60 @@ class SubscriptionController extends BaseController
         $restaurant = $this->restaurantModel->find($payment['restaurant_id']);
         $plan = \Config\Database::connect()->table('saas_plans')->where('id', $payment['plan_id'])->get()->getRowArray();
 
-        $to = $payment['customer_whatsapp'] ?? $restaurant['whatsapp'] ?? $restaurant['phone'] ?? null;
-        if (!$to) {
-            return ['success' => false, 'error' => 'No WhatsApp number available'];
+        // Reuse the freshly minted token, or rotate one if not supplied
+        if (!$token) {
+            [$token, $tokenHash] = PaymentRequestModel::generateToken();
+            $this->paymentRequestModel->update($paymentRequestId, [
+                'secure_token_hash' => $tokenHash,
+                'expires_at'        => date('Y-m-d H:i:s', strtotime('+7 days')),
+            ]);
         }
+        $paymentLink = base_url('payment/' . $token);
 
-        $token = $this->getTokenFromHash($payment['secure_token_hash']);
-        // We can't get the actual token from hash, so we need to regenerate or store it
-        // For now, we'll send a generic link - in production, store the token or generate a new one
-        $paymentLink = base_url('payment/' . $token); // This won't work with hash
-
-        // Better approach: regenerate token for notification
-        $newToken = bin2hex(random_bytes(24));
-        $newTokenHash = hash('sha256', $newToken);
-        $this->paymentRequestModel->update($paymentRequestId, [
-            'secure_token_hash' => $newTokenHash,
-            'expires_at'        => date('Y-m-d H:i:s', strtotime('+48 hours')),
-        ]);
-        $paymentLink = base_url('payment/' . $newToken);
-
-        return $this->whatsAppService->sendPaymentLinkGenerated($to, [
-            'customer_name'   => $payment['customer_name'] ?? $restaurant['name'],
+        $payload = [
+            'customer_name'   => $payment['customer_name'] ?: $restaurant['name'],
             'restaurant_name' => $restaurant['name'],
             'plan_name'       => $plan['name'] ?? '',
+            'billing_cycle'   => $payment['billing_cycle'],
             'amount'          => '₹' . number_format($payment['amount'], 2),
             'due_date'        => date('d M Y', strtotime($payment['due_date'])),
             'payment_link'    => $paymentLink,
+            'transaction_id'  => $payment['razorpay_payment_id'] ?? '',
+        ];
+
+        $whatsappResult = ['success' => false, 'error' => 'No WhatsApp number available'];
+        $to = $payment['customer_whatsapp'] ?: ($restaurant['whatsapp'] ?: $restaurant['phone']);
+        if ($to && $this->whatsAppService->isConfigured()) {
+            $whatsappResult = $this->whatsAppService->sendPaymentLinkGenerated($to, $payload);
+        }
+
+        $emailResult = ['success' => false, 'error' => 'Email not configured'];
+        $emailTo = $payment['customer_email'] ?: $restaurant['email'];
+        if ($emailTo) {
+            $emailResult = $this->emailService->sendPaymentLink($emailTo, $payload);
+        }
+
+        $this->reminderLogModel->logAttempt([
+            'payment_request_id' => $paymentRequestId,
+            'restaurant_id'      => $payment['restaurant_id'],
+            'channel'            => 'whatsapp',
+            'template_name'      => 'payment_link_generated',
+            'recipient'          => $to ?: ($emailTo ?: ''),
+            'scheduled_at'       => date('Y-m-d H:i:s'),
+            'sent_at'            => $whatsappResult['success'] ? date('Y-m-d H:i:s') : null,
+            'provider_message_id'=> $whatsappResult['message_id'] ?? null,
+            'delivery_status'    => $whatsappResult['success'] ? 'sent' : 'failed',
+            'failure_reason'     => $whatsappResult['error'] ?? null,
+            'attempt_number'     => 1,
+            'metadata'           => json_encode(['link' => $paymentLink, 'email_status' => $emailResult['success']]),
         ]);
+
+        return [
+            'success' => $whatsappResult['success'] || $emailResult['success'],
+            'link'    => $paymentLink,
+            'whatsapp'=> $whatsappResult,
+            'email'   => $emailResult,
+        ];
     }
 
     protected function sendPaymentReminder(int $paymentRequestId, string $trigger = 'scheduled'): array
@@ -725,59 +776,70 @@ class SubscriptionController extends BaseController
         if (!$payment) {
             return ['success' => false, 'error' => 'Payment request not found'];
         }
-
         if (!in_array($payment['status'], ['pending', 'draft'])) {
-            return ['success' => false, 'error' => 'Payment not pending'];
+            return ['success' => false, 'error' => 'Payment is not pending'];
         }
 
         $restaurant = $this->restaurantModel->find($payment['restaurant_id']);
-        $to = $payment['customer_whatsapp'] ?? $restaurant['whatsapp'] ?? $restaurant['phone'] ?? null;
-        if (!$to) {
-            return ['success' => false, 'error' => 'No WhatsApp number available'];
-        }
+        $to = $payment['customer_whatsapp'] ?: ($restaurant['whatsapp'] ?: $restaurant['phone']);
+        $emailTo = $payment['customer_email'] ?: $restaurant['email'];
 
         $template = 'payment_reminder';
         $daysUntilDue = ceil((strtotime($payment['due_date']) - time()) / 86400);
-
         if ($daysUntilDue < 0) {
             $template = 'payment_overdue';
         } elseif ($daysUntilDue === 0) {
             $template = 'payment_due_today';
         }
 
-        // Regenerate token for link
-        $newToken = bin2hex(random_bytes(24));
-        $newTokenHash = hash('sha256', $newToken);
+        [$token, $tokenHash] = PaymentRequestModel::generateToken();
         $this->paymentRequestModel->update($paymentRequestId, [
-            'secure_token_hash' => $newTokenHash,
+            'secure_token_hash' => $tokenHash,
             'expires_at'        => date('Y-m-d H:i:s', strtotime('+7 days')),
         ]);
-        $paymentLink = base_url('payment/' . $newToken);
+        $paymentLink = base_url('payment/' . $token);
 
-        $result = $this->whatsAppService->sendMessage($to, $template, [
-            $payment['customer_name'] ?? $restaurant['name'],
-            $restaurant['name'],
-            '₹' . number_format($payment['amount'], 2),
-            date('d M Y', strtotime($payment['due_date'])),
-            $paymentLink,
-        ]);
+        $plan = \Config\Database::connect()->table('saas_plans')->where('id', $payment['plan_id'])->get()->getRowArray();
+        $payload = [
+            'customer_name'   => $payment['customer_name'] ?: $restaurant['name'],
+            'restaurant_name' => $restaurant['name'],
+            'plan_name'       => $plan['name'] ?? '',
+            'billing_cycle'   => $payment['billing_cycle'],
+            'amount'          => '₹' . number_format($payment['amount'], 2),
+            'due_date'        => date('d M Y', strtotime($payment['due_date'])),
+            'payment_link'    => $paymentLink,
+        ];
 
-        // Log reminder
+        $result = ['success' => false, 'error' => 'No WhatsApp number available'];
+        if ($to && $this->whatsAppService->isConfigured()) {
+            $result = $this->whatsAppService->sendMessage($to, $template, [
+                $payload['customer_name'], $payload['restaurant_name'], $payload['amount'],
+                $payload['due_date'], $paymentLink,
+            ]);
+        }
+        if (!$result['success'] && $emailTo && $this->emailService->isConfigured()) {
+            $emailResult = $this->emailService->sendPaymentLink($emailTo, $payload);
+            $result = $emailResult['success'] ? ['success' => true, 'message_id' => null] : $result;
+        }
+
         $this->reminderLogModel->logAttempt([
             'payment_request_id' => $paymentRequestId,
             'restaurant_id'      => $payment['restaurant_id'],
             'channel'            => 'whatsapp',
             'template_name'      => $template,
-            'recipient'          => $to,
+            'recipient'          => $to ?: ($emailTo ?: ''),
             'scheduled_at'       => date('Y-m-d H:i:s'),
             'sent_at'            => $result['success'] ? date('Y-m-d H:i:s') : null,
             'provider_message_id'=> $result['message_id'] ?? null,
             'delivery_status'    => $result['success'] ? 'sent' : 'failed',
             'failure_reason'     => $result['error'] ?? null,
             'attempt_number'     => 1,
-            'metadata'           => json_encode(['trigger' => $trigger, 'days_until_due' => $daysUntilDue]),
+            'metadata'           => json_encode(['trigger' => $trigger, 'days_until_due' => $daysUntilDue, 'link' => $paymentLink]),
         ]);
 
-        return $result;
+        if ($result['success']) {
+            return ['success' => true, 'message' => 'Reminder sent', 'link' => $paymentLink];
+        }
+        return ['success' => false, 'error' => $result['error'] ?? 'Reminder failed', 'link' => $paymentLink];
     }
 }

@@ -3,14 +3,18 @@
 
   <!-- Stats row -->
   <div class="stats-grid" style="margin-bottom:1rem">
-    <div class="stat-card"><div class="stat-icon"><i class="fa fa-credit-card"></i></div>
-      <div><div class="stat-value"><?= number_format($revenue ?? 0, 0) ?></div><div class="stat-label">Total Revenue</div></div></div>
+    <div class="stat-card green"><div class="stat-icon green"><i class="fa fa-sack-dollar"></i></div>
+      <div><div class="stat-value">₹<?= number_format($revenue ?? 0, 0) ?></div><div class="stat-label">Total Revenue</div></div></div>
     <div class="stat-card orange"><div class="stat-icon orange"><i class="fa fa-clock"></i></div>
-      <div><div class="stat-value"><?= number_format($pendingAmount ?? 0, 0) ?></div><div class="stat-label">Pending</div></div></div>
+      <div><div class="stat-value">₹<?= number_format($pendingAmount ?? 0, 0) ?></div><div class="stat-label">Pending</div></div></div>
     <div class="stat-card red"><div class="stat-icon red"><i class="fa fa-exclamation-triangle"></i></div>
-      <div><div class="stat-value"><?= number_format($overdueAmount ?? 0, 0) ?></div><div class="stat-label">Overdue</div></div></div>
-    <div class="stat-card green"><div class="stat-icon green"><i class="fa fa-check-circle"></i></div>
-      <div><div class="stat-value"><?= $stats['paid'] ?? 0 ?></div><div class="stat-label">Completed</div></div></div>
+      <div><div class="stat-value">₹<?= number_format($overdueAmount ?? 0, 0) ?></div><div class="stat-label">Overdue</div></div></div>
+    <div class="stat-card red"><div class="stat-icon red"><i class="fa fa-circle-xmark"></i></div>
+      <div><div class="stat-value">₹<?= number_format($failedAmount ?? 0, 0) ?></div><div class="stat-label">Failed</div></div></div>
+    <div class="stat-card green"><div class="stat-icon green"><i class="fa fa-crown"></i></div>
+      <div><div class="stat-value"><?= $activeSubs ?? 0 ?></div><div class="stat-label">Active Subscriptions</div></div></div>
+    <div class="stat-card"><div class="stat-icon"><i class="fa fa-hourglass-end"></i></div>
+      <div><div class="stat-value"><?= $expiredSubs ?? 0 ?></div><div class="stat-label">Expired Subscriptions</div></div></div>
   </div>
 
   <!-- Flash messages -->
@@ -227,13 +231,9 @@ function sendReminder(id) {
 }
 
 function copyLink(id) {
-  // We need to fetch the link first
-  fetch(BASE + 'super/payments/' + id, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    .then(r => r.text()).then(html => {
-      // Extract link from page or use API
-      // For now, show toast
-      showToast('Open payment details to copy link', 'info');
-    });
+  // The raw token is only available on the detail page right after creation
+  // or after Regenerate. Send the admin there to copy a working link.
+  window.location.href = BASE + 'super/payments/' + id;
 }
 
 function resendLink(id) {

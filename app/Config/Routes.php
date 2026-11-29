@@ -235,6 +235,7 @@ $routes->group('admin', ['filter' => 'auth:restaurant_admin,branch_manager,super
     $routes->get('billing/history',             'Manager\BillingController::history');
     $routes->post('billing/pay/(:num)',         'Manager\BillingController::pay/$1');
     $routes->get('billing/invoice/(:num)',      'Manager\BillingController::invoice/$1');
+    $routes->get('billing/transaction/(:num)',  'Manager\BillingController::detail/$1');
 });
 
 // ── POS ──────────────────────────────────────────────────────

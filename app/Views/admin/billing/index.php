@@ -26,6 +26,10 @@
 
         <div style="display:flex;gap:.5rem;flex-wrap:wrap">
           <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:10px;padding:.75rem 1rem;min-width:140px;text-align:center">
+            <div style="font-size:.65rem;color:#64748B;font-weight:700;text-transform:uppercase">Amount Paid</div>
+            <div style="font-size:.85rem;font-weight:800;color:var(--success);margin-top:.2rem">₹<?= number_format($amountPaid ?? 0, 2) ?></div>
+          </div>
+          <div style="background:#F8FAFC;border:1px solid var(--border);border-radius:10px;padding:.75rem 1rem;min-width:140px;text-align:center">
             <div style="font-size:.65rem;color:#64748B;font-weight:700;text-transform:uppercase">Billing Cycle</div>
             <div style="font-size:.85rem;font-weight:800;color:var(--primary);margin-top:.2rem"><?= ucfirst($restaurant['billing_cycle']) ?></div>
           </div>
@@ -104,7 +108,7 @@
     <div class="table-wrap">
       <table class="table" style="font-size:.8rem">
         <thead>
-          <tr><th>Date</th><th>Plan</th><th>Cycle</th><th>Method</th><th>Reference</th><th>Amount</th><th>Period</th><th style="width:80px">Invoice</th></tr>
+          <tr><th>Date</th><th>Plan</th><th>Cycle</th><th>Method</th><th>Reference</th><th>Amount</th><th>Period</th><th style="width:110px">Invoice</th></tr>
         </thead>
         <tbody>
           <?php if (empty($paymentHistory)): ?>
@@ -113,15 +117,18 @@
           <tr>
             <td><?= $ph['paid_at'] ? date('d M Y', strtotime($ph['paid_at'])) : date('d M Y', strtotime($ph['created_at'])) ?></td>
             <td><?= esc($ph['plan_name'] ?? '—') ?></td>
-            <td style="text-transform:capitalize"><?= esc($ph['billing_cycle']) ?></td>
+            <td style="text-transform:capitalize"><?= esc($ph['billing_cycle'] ?? 'monthly') ?></td>
             <td style="text-transform:capitalize"><?= esc(str_replace('_', ' ', $ph['payment_method'])) ?></td>
             <td style="color:var(--text-muted);font-size:.7rem"><?= esc($ph['payment_reference'] ?? '—') ?></td>
             <td style="font-weight:700;color:var(--success)">₹<?= number_format($ph['amount'], 2) ?></td>
             <td style="font-size:.75rem"><?= $ph['period_start'] ? date('d M', strtotime($ph['period_start'])) . ' - ' . date('d M', strtotime($ph['period_end'])) : '—' ?></td>
             <td>
-              <a href="<?= base_url('admin/billing/invoice/' . $ph['id']) ?>" class="btn btn-sm btn-outline" style="font-size:.7rem;padding:.25rem .5rem">
-                <i class="fa fa-file-invoice"></i>
-              </a>
+              <div style="display:flex;gap:.3rem">
+                <a href="<?= base_url('admin/billing/transaction/' . $ph['id']) ?>" class="btn btn-sm btn-outline" style="font-size:.7rem;padding:.25rem .5rem" title="Details"><i class="fa fa-eye"></i></a>
+                <?php if ($ph['status'] === 'paid'): ?>
+                <a href="<?= base_url('admin/billing/invoice/' . $ph['id']) ?>" class="btn btn-sm btn-outline" style="font-size:.7rem;padding:.25rem .5rem" title="Invoice"><i class="fa fa-file-invoice"></i></a>
+                <?php endif; ?>
+              </div>
             </td>
           </tr>
           <?php endforeach; endif; ?>

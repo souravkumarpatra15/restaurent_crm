@@ -43,7 +43,7 @@ class PaymentRequestModel extends Model
         'plan_id'       => 'required|integer',
         'amount'        => 'required|decimal',
         'due_date'      => 'required|valid_date',
-        'billing_cycle' => 'required|in_list[monthly,yearly]',
+        'billing_cycle' => 'required|in_list[monthly,quarterly,yearly]',
     ];
 
     protected $beforeInsert = ['setDefaults'];
@@ -64,13 +64,23 @@ class PaymentRequestModel extends Model
     }
 
     /**
+     * Generate a cryptographically secure token and return [token, hash].
+     * The raw token is shown once (link); only the hash is persisted.
+     */
+    public static function generateToken(): array
+    {
+        $token = bin2hex(random_bytes(24));
+        return [$token, hash('sha256', $token)];
+    }
+
+    /**
      * Get payment request with related data
      */
     public function getWithDetails(int $id): ?array
     {
         return $this->db->table('payment_requests pr')
             ->select('pr.*, r.name as restaurant_name, r.email as restaurant_email, r.whatsapp as restaurant_whatsapp,
-                      p.name as plan_name, p.slug as plan_slug,
+                      r.phone as restaurant_phone, r.currency_symbol, p.name as plan_name, p.slug as plan_slug,
                       u.name as created_by_name')
             ->join('restaurants r', 'r.id = pr.restaurant_id')
             ->join('saas_plans p', 'p.id = pr.plan_id')
@@ -80,11 +90,32 @@ class PaymentRequestModel extends Model
     }
 
     /**
-     * Get payment request by token hash
+     * Get payment request by token hash, joined with restaurant + plan.
      */
     public function getByTokenHash(string $tokenHash): ?array
     {
-        return $this->where('secure_token_hash', $tokenHash)->first();
+        return $this->db->table('payment_requests pr')
+            ->select('pr.*, r.name as restaurant_name, r.email as restaurant_email,
+                      r.whatsapp as restaurant_whatsapp, r.phone as restaurant_phone,
+                      r.currency_symbol, p.name as plan_name, p.slug as plan_slug')
+            ->join('restaurants r', 'r.id = pr.restaurant_id')
+            ->join('saas_plans p', 'p.id = pr.plan_id')
+            ->where('pr.secure_token_hash', $tokenHash)
+            ->get()->getRowArray();
+    }
+
+    /**
+     * Find an existing active (unpaid, unexpired) request for the same
+     * restaurant + plan + cycle so we never create accidental duplicates.
+     */
+    public function findActiveDuplicate(int $restaurantId, int $planId, string $billingCycle): ?array
+    {
+        return $this->where('restaurant_id', $restaurantId)
+            ->where('plan_id', $planId)
+            ->where('billing_cycle', $billingCycle)
+            ->whereIn('status', ['draft', 'pending'])
+            ->orderBy('id', 'DESC')
+            ->first();
     }
 
     /**
@@ -92,10 +123,14 @@ class PaymentRequestModel extends Model
      */
     public function getPendingForRestaurant(int $restaurantId): array
     {
-        return $this->where('restaurant_id', $restaurantId)
-            ->whereIn('status', ['draft', 'pending', 'partially_paid'])
-            ->orderBy('due_date', 'ASC')
-            ->findAll();
+        return $this->db->table('payment_requests pr')
+            ->select('pr.*, p.name as plan_name, r.currency_symbol')
+            ->join('saas_plans p', 'p.id = pr.plan_id', 'left')
+            ->join('restaurants r', 'r.id = pr.restaurant_id', 'left')
+            ->where('pr.restaurant_id', $restaurantId)
+            ->whereIn('pr.status', ['draft', 'pending'])
+            ->orderBy('pr.due_date', 'ASC')
+            ->get()->getResultArray();
     }
 
     /**
@@ -103,55 +138,12 @@ class PaymentRequestModel extends Model
      */
     public function getFiltered(array $filters = []): array
     {
-        $builder = $this->db->table('payment_requests pr')
-            ->select('pr.*, r.name as restaurant_name, r.email as restaurant_email, r.whatsapp as restaurant_whatsapp,
-                      p.name as plan_name, u.name as created_by_name')
-            ->join('restaurants r', 'r.id = pr.restaurant_id')
-            ->join('saas_plans p', 'p.id = pr.plan_id')
-            ->join('users u', 'u.id = pr.created_by', 'left');
-
-        if (!empty($filters['status'])) {
-            $builder->where('pr.status', $filters['status']);
-        }
-
-        if (!empty($filters['restaurant_id'])) {
-            $builder->where('pr.restaurant_id', $filters['restaurant_id']);
-        }
-
-        if (!empty($filters['plan_id'])) {
-            $builder->where('pr.plan_id', $filters['plan_id']);
-        }
-
-        if (!empty($filters['date_from'])) {
-            $builder->where('pr.created_at >=', $filters['date_from']);
-        }
-
-        if (!empty($filters['date_to'])) {
-            $builder->where('pr.created_at <=', $filters['date_to']);
-        }
-
-        if (!empty($filters['due_from'])) {
-            $builder->where('pr.due_date >=', $filters['due_from']);
-        }
-
-        if (!empty($filters['due_to'])) {
-            $builder->where('pr.due_date <=', $filters['due_to']);
-        }
-
-        if (!empty($filters['search'])) {
-            $search = $filters['search'];
-            $builder->groupStart()
-                ->like('r.name', $search)
-                ->orLike('r.email', $search)
-                ->orLike('pr.customer_name', $search)
-                ->orLike('pr.customer_email', $search)
-                ->groupEnd();
-        }
+        $builder = $this->filterBuilder($filters);
 
         $builder->orderBy('pr.created_at', 'DESC');
 
         if (!empty($filters['limit'])) {
-            $builder->limit($filters['limit'], $filters['offset'] ?? 0);
+            $builder->limit((int) $filters['limit'], (int) ($filters['offset'] ?? 0));
         }
 
         return $builder->get()->getResultArray();
@@ -162,37 +154,43 @@ class PaymentRequestModel extends Model
      */
     public function countFiltered(array $filters = []): int
     {
+        return $this->filterBuilder($filters)->countAllResults();
+    }
+
+    /**
+     * Shared filter builder so list + count never drift apart.
+     */
+    private function filterBuilder(array $filters = [])
+    {
         $builder = $this->db->table('payment_requests pr')
-            ->join('restaurants r', 'r.id = pr.restaurant_id');
+            ->select('pr.*, r.name as restaurant_name, r.email as restaurant_email,
+                      r.whatsapp as restaurant_whatsapp, r.currency_symbol,
+                      p.name as plan_name, u.name as created_by_name')
+            ->join('restaurants r', 'r.id = pr.restaurant_id')
+            ->join('saas_plans p', 'p.id = pr.plan_id')
+            ->join('users u', 'u.id = pr.created_by', 'left');
 
         if (!empty($filters['status'])) {
             $builder->where('pr.status', $filters['status']);
         }
-
         if (!empty($filters['restaurant_id'])) {
             $builder->where('pr.restaurant_id', $filters['restaurant_id']);
         }
-
         if (!empty($filters['plan_id'])) {
             $builder->where('pr.plan_id', $filters['plan_id']);
         }
-
         if (!empty($filters['date_from'])) {
             $builder->where('pr.created_at >=', $filters['date_from']);
         }
-
         if (!empty($filters['date_to'])) {
-            $builder->where('pr.created_at <=', $filters['date_to']);
+            $builder->where('pr.created_at <=', $filters['date_to'] . ' 23:59:59');
         }
-
         if (!empty($filters['due_from'])) {
             $builder->where('pr.due_date >=', $filters['due_from']);
         }
-
         if (!empty($filters['due_to'])) {
             $builder->where('pr.due_date <=', $filters['due_to']);
         }
-
         if (!empty($filters['search'])) {
             $search = $filters['search'];
             $builder->groupStart()
@@ -200,19 +198,27 @@ class PaymentRequestModel extends Model
                 ->orLike('r.email', $search)
                 ->orLike('pr.customer_name', $search)
                 ->orLike('pr.customer_email', $search)
+                ->orLike('pr.razorpay_payment_id', $search)
+                ->orLike('pr.razorpay_order_id', $search)
                 ->groupEnd();
         }
 
-        return $builder->countAllResults();
+        return $builder;
     }
 
     /**
-     * Mark payment request as paid
+     * Mark payment request as paid. Returns false when the row was already
+     * paid so callers can treat repeated notifications idempotently.
      */
-    public function markAsPaid(int $id, string $razorpayPaymentId, string $razorpaySignature, string $method = 'razorpay'): bool
+    public function markAsPaid(int $id, string $razorpayPaymentId, string $razorpaySignature = '', string $method = 'razorpay'): bool
     {
+        $existing = $this->find($id);
+        if (!$existing || $existing['status'] === 'paid') {
+            return false;
+        }
+
         return $this->update($id, [
-            'status'            => 'paid',
+            'status'              => 'paid',
             'razorpay_payment_id' => $razorpayPaymentId,
             'razorpay_signature'  => $razorpaySignature,
             'payment_method'      => $method,
@@ -225,6 +231,11 @@ class PaymentRequestModel extends Model
      */
     public function markAsFailed(int $id, string $razorpayPaymentId = null): bool
     {
+        $existing = $this->find($id);
+        if (!$existing || $existing['status'] === 'paid') {
+            return false;
+        }
+
         $data = ['status' => 'failed'];
         if ($razorpayPaymentId) {
             $data['razorpay_payment_id'] = $razorpayPaymentId;
@@ -244,15 +255,28 @@ class PaymentRequestModel extends Model
         }
 
         if ($request['status'] === 'paid') {
-            return ['valid' => false, 'error' => 'This payment has already been completed'];
+            return ['valid' => false, 'error' => 'This payment has already been completed', 'request' => $request];
         }
 
         if ($request['status'] === 'cancelled') {
-            return ['valid' => false, 'error' => 'This payment request has been cancelled'];
+            return ['valid' => false, 'error' => 'This payment request has been cancelled', 'request' => $request];
         }
 
-        if ($request['status'] === 'expired' || ($request['expires_at'] && strtotime($request['expires_at']) < time())) {
-            return ['valid' => false, 'error' => 'This payment link has expired'];
+        if ($request['status'] === 'refunded') {
+            return ['valid' => false, 'error' => 'This payment has been refunded', 'request' => $request];
+        }
+
+        if (in_array($request['status'], ['expired', 'failed'])) {
+            return ['valid' => false, 'error' => 'This payment link is no longer payable', 'request' => $request];
+        }
+
+        if ($request['expires_at'] && strtotime($request['expires_at']) < time()) {
+            return ['valid' => false, 'error' => 'This payment link has expired', 'request' => $request];
+        }
+
+        if ($request['due_date'] && strtotime($request['due_date'] . ' 23:59:59') < time()
+            && $request['status'] !== 'paid') {
+            // Past due is still payable, but flagged by the view.
         }
 
         return ['valid' => true, 'request' => $request];

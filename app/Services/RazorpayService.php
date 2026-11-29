@@ -34,6 +34,13 @@ class RazorpayService
      */
     public function createOrder(array $data): array
     {
+        if (!$this->isConfigured()) {
+            return [
+                'success' => false,
+                'error'   => 'Razorpay credentials not configured. Set razorpay.key_id and razorpay.key_secret in .env',
+            ];
+        }
+
         $orderData = [
             'amount'          => (int) round($data['amount'] * 100), // Amount in paise
             'currency'        => $data['currency'] ?? 'INR',
@@ -56,7 +63,7 @@ class RazorpayService
                 'receipt' => $order['receipt'],
                 'status' => $order['status'],
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay order creation failed: ' . $e->getMessage());
             return [
                 'success' => false,
@@ -70,6 +77,11 @@ class RazorpayService
      */
     public function verifyPaymentSignature(array $data): bool
     {
+        if (!$this->isConfigured()) {
+            log_message('error', 'Razorpay signature verification skipped: credentials not configured');
+            return false;
+        }
+
         try {
             $attributes = [
                 'razorpay_order_id'   => $data['razorpay_order_id'],
@@ -82,7 +94,7 @@ class RazorpayService
         } catch (SignatureVerificationError $e) {
             log_message('error', 'Razorpay signature verification failed: ' . $e->getMessage());
             return false;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay signature verification error: ' . $e->getMessage());
             return false;
         }
@@ -99,7 +111,7 @@ class RazorpayService
                 'success' => true,
                 'payment' => $payment,
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay fetch payment failed: ' . $e->getMessage());
             return [
                 'success' => false,
@@ -119,7 +131,7 @@ class RazorpayService
                 'success' => true,
                 'order' => $order,
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay fetch order failed: ' . $e->getMessage());
             return [
                 'success' => false,
@@ -162,7 +174,7 @@ class RazorpayService
                 'success' => true,
                 'payment' => $captured,
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay capture payment failed: ' . $e->getMessage());
             return [
                 'success' => false,
@@ -190,7 +202,7 @@ class RazorpayService
                 'success' => true,
                 'refund' => $refund,
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Razorpay refund failed: ' . $e->getMessage());
             return [
                 'success' => false,
