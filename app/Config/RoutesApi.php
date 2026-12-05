@@ -51,3 +51,10 @@ $routes->post('api/v1/kitchen/items/(:num)/status', 'API\V1\KitchenController::u
 // documented 501 instead of inventing a workflow. See docs/WATER_WORKFLOW.md.
 $routes->get('api/v1/water/orders', 'API\V1\WaterController::index', ['filter' => 'api_v1:water']);
 $routes->patch('api/v1/water/orders/(:num)/status', 'API\V1\WaterController::updateStatus/$1', ['filter' => 'api_v1:water']);
+
+// DinoviX Edge Connector — outbound-only, revocable connector credentials.
+// No staff bearer token, no public router management port.
+$routes->post('api/v1/wifi/connector/heartbeat', 'API\V1\WifiConnectorController::heartbeat');
+$routes->get('api/v1/wifi/connector/commands',   'API\V1\WifiConnectorController::commands');
+$routes->post('api/v1/wifi/connector/ack',       'API\V1\WifiConnectorController::acknowledge');
+$routes->post('api/v1/wifi/connector/events',    'API\V1\WifiConnectorController::event');

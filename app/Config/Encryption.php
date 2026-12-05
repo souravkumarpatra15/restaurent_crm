@@ -106,4 +106,21 @@ class Encryption extends BaseConfig
      * by CI3 Encryption default configuration.
      */
     public string $cipher = 'AES-256-CTR';
+
+    /**
+     * Keep supporting the historical `app.encryptionKey` name used by older
+     * deployments of this project, while preferring the standard CI4
+     * `encryption.key` environment variable.
+     */
+    public function __construct()
+    {
+        parent::__construct();
+
+        if ($this->key === '') {
+            $legacy = env('app.encryptionKey');
+            if (is_string($legacy) && $legacy !== '') {
+                $this->key = $legacy;
+            }
+        }
+    }
 }

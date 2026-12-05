@@ -137,6 +137,20 @@ html,body{height:100%;font-family:var(--font);background:#F8FAFC;color:#0F172A;-
 .loader.on{display:flex}
 .spinner{width:44px;height:44px;border:4px solid #E8EDF2;border-top-color:var(--p);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* ── SERVICE DOCK (waiter / water / bill / feedback) ── */
+.svc-fab{position:fixed;bottom:1.25rem;left:1rem;width:52px;height:52px;border-radius:50%;background:#0F172A;color:#fff;border:none;font-size:1.1rem;cursor:pointer;box-shadow:0 4px 20px rgba(0,0,0,.3);z-index:200;display:flex;align-items:center;justify-content:center}
+.svc-fab.has-dot::after{content:'';position:absolute;top:2px;right:2px;width:10px;height:10px;border-radius:50%;background:var(--p);border:2px solid #fff}
+.svc-grid{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+.svc-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.4rem;padding:1rem .5rem;border:1.5px solid var(--border);border-radius:14px;background:#fff;font-family:var(--font);font-weight:800;font-size:.8rem;color:#0F172A;cursor:pointer;transition:all .15s}
+.svc-btn i{font-size:1.35rem;color:var(--p)}
+.svc-btn:active{background:#FFF7F2;border-color:var(--p)}
+.svc-btn.wide{grid-column:1/-1;flex-direction:row;gap:.6rem}
+.stars{display:flex;justify-content:center;gap:.5rem;margin:.5rem 0 1rem}
+.stars button{background:none;border:none;font-size:2rem;color:#CBD5E1;cursor:pointer;padding:0;line-height:1}
+.stars button.on{color:#F59E0B}
+.wifi-strip{display:flex;align-items:center;gap:.6rem;margin:.625rem 1rem 0;padding:.625rem .875rem;border-radius:12px;background:#EFF6FF;border:1.5px solid #BFDBFE;color:#1D4ED8;font-size:.78rem;font-weight:800;text-decoration:none}
+.wifi-strip i{font-size:1rem}
+.wifi-strip span{flex:1}
 </style>
 </head>
 <body>
@@ -152,6 +166,14 @@ html,body{height:100%;font-family:var(--font);background:#F8FAFC;color:#0F172A;-
     <div class="hero-table"><i class="fa fa-chair"></i> Table <?= esc($table['table_number']) ?></div>
   </div>
 </div>
+
+<?php if (!empty($wifiEnabled)): ?>
+<a class="wifi-strip" href="<?= base_url('wifi/table/' . $table['qr_token']) ?>">
+  <i class="fa fa-wifi"></i>
+  <span>Free guest Wi-Fi — tap to connect</span>
+  <i class="fa fa-chevron-right"></i>
+</a>
+<?php endif; ?>
 
 <!-- Search -->
 <div class="srch-wrap">
@@ -303,6 +325,53 @@ html,body{height:100%;font-family:var(--font);background:#F8FAFC;color:#0F172A;-
     <button class="btn btn-outline" onclick="closeCheckout()"><i class="fa fa-arrow-left"></i></button>
     <button class="btn btn-primary" id="placeBtn" onclick="placeOrder()">
       <i class="fa fa-paper-plane"></i> Place Order
+    </button>
+  </div>
+</div>
+
+<!-- ── Service dock ─────────────────────────────────── -->
+<button class="svc-fab" id="svcFab" onclick="openServices()" aria-label="Call staff">
+  <i class="fa fa-bell"></i>
+</button>
+
+<div class="sheet-bg" id="bgSvc" onclick="closeServices()"></div>
+<div class="sheet" id="sSvc" style="max-height:80vh">
+  <div class="sheet-pip"></div>
+  <div class="sheet-hdr">
+    <span class="sheet-title">🙋 Need something?</span>
+    <button class="sheet-x" onclick="closeServices()"><i class="fa fa-times"></i></button>
+  </div>
+  <div class="sheet-body" style="padding-bottom:1rem">
+    <div class="svc-grid">
+      <button class="svc-btn" onclick="serviceRequest('waiter')"><i class="fa fa-hand"></i>Call waiter</button>
+      <button class="svc-btn" onclick="serviceRequest('water')"><i class="fa fa-glass-water"></i>Water</button>
+      <button class="svc-btn" onclick="serviceRequest('bill')"><i class="fa fa-file-invoice"></i>Bill</button>
+      <button class="svc-btn" onclick="openFeedback()"><i class="fa fa-star"></i>Feedback</button>
+    </div>
+    <p style="font-size:.7rem;color:#94A3B8;text-align:center;margin-top:.875rem">A staff member is notified at your table.</p>
+  </div>
+</div>
+
+<!-- ── Feedback sheet ──────────────────────────────── -->
+<div class="sheet-bg" id="bgFb" onclick="closeFeedback()"></div>
+<div class="sheet" id="sFb" style="max-height:80vh">
+  <div class="sheet-pip"></div>
+  <div class="sheet-hdr">
+    <span class="sheet-title">⭐ How was your experience?</span>
+    <button class="sheet-x" onclick="closeFeedback()"><i class="fa fa-times"></i></button>
+  </div>
+  <div class="sheet-body" style="padding-bottom:1rem">
+    <div class="stars" id="fbStars">
+      <?php for ($i = 1; $i <= 5; $i++): ?>
+      <button type="button" data-star="<?= $i ?>" onclick="setRating(<?= $i ?>)">★</button>
+      <?php endfor; ?>
+    </div>
+    <div class="form-field">
+      <label class="form-label">Comments (optional)</label>
+      <input type="text" class="form-control" id="fbComment" maxlength="500" placeholder="Tell us what you liked or what we can improve">
+    </div>
+    <button class="btn btn-primary" style="width:100%" onclick="submitFeedback()">
+      <i class="fa fa-paper-plane"></i> Send feedback
     </button>
   </div>
 </div>
@@ -677,6 +746,74 @@ function filterCat(cat, btn) {
     // Scroll to section
     const sec = document.querySelector(`.sec[data-cat="${cat}"]`);
     if (sec) sec.scrollIntoView({behavior:'smooth', block:'start'});
+  }
+}
+
+// ── Service requests (waiter / water / bill) ──────────
+function openServices() {
+  document.getElementById('bgSvc').classList.add('on');
+  document.getElementById('sSvc').classList.add('on');
+  document.body.style.overflow = 'hidden';
+}
+function closeServices() {
+  document.getElementById('bgSvc').classList.remove('on');
+  document.getElementById('sSvc').classList.remove('on');
+  document.body.style.overflow = '';
+}
+
+async function serviceRequest(type) {
+  try {
+    const res = await fetch(BASE+'menu/table/'+TOKEN+'/service', {
+      method: 'POST',
+      headers: {'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({type: type})
+    });
+    const data = await res.json();
+    closeServices();
+    toast(data.message || (data.success ? 'Staff have been notified.' : 'Could not send request.'), data.success ? 'success' : 'error');
+  } catch (e) {
+    closeServices();
+    toast('Network error. Please ask staff directly.', 'error');
+  }
+}
+
+// ── Feedback ──────────────────────────────────────────
+let fbRating = 0;
+function openFeedback() {
+  closeServices();
+  document.getElementById('bgFb').classList.add('on');
+  document.getElementById('sFb').classList.add('on');
+  document.body.style.overflow = 'hidden';
+}
+function closeFeedback() {
+  document.getElementById('bgFb').classList.remove('on');
+  document.getElementById('sFb').classList.remove('on');
+  document.body.style.overflow = '';
+}
+function setRating(n) {
+  fbRating = n;
+  document.querySelectorAll('#fbStars button').forEach(b => {
+    b.classList.toggle('on', parseInt(b.dataset.star, 10) <= n);
+  });
+}
+async function submitFeedback() {
+  if (!fbRating) { toast('Please tap a star rating first.', 'error'); return; }
+  try {
+    const res = await fetch(BASE+'menu/table/'+TOKEN+'/service', {
+      method: 'POST',
+      headers: {'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({
+        type: 'feedback',
+        rating: fbRating,
+        comment: document.getElementById('fbComment').value.trim()
+      })
+    });
+    const data = await res.json();
+    closeFeedback();
+    toast(data.message || (data.success ? 'Thank you for your feedback.' : 'Could not send feedback.'), data.success ? 'success' : 'error');
+  } catch (e) {
+    closeFeedback();
+    toast('Network error. Please try again.', 'error');
   }
 }
 </script>

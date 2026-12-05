@@ -55,6 +55,7 @@
             'allow_loyalty'          => 'Loyalty Program',
             'allow_reports_advanced' => 'Advanced Reports',
             'allow_api_access'       => 'API Access',
+            'allow_guest_wifi'       => 'Guest Wi-Fi (table QR)',
             'allow_whitelabel'       => 'White Label',
           ];
           foreach ($features as $key => $label): ?>

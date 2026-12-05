@@ -236,6 +236,23 @@ $routes->group('admin', ['filter' => 'auth:restaurant_admin,branch_manager,super
     $routes->post('billing/pay/(:num)',         'Manager\BillingController::pay/$1');
     $routes->get('billing/invoice/(:num)',      'Manager\BillingController::invoice/$1');
     $routes->get('billing/transaction/(:num)',  'Manager\BillingController::detail/$1');
+
+    // Guest Wi-Fi dashboard & branch settings (plan-gated, permission-gated)
+    $routes->get('wifi',                         'Manager\WifiController::index');
+    $routes->get('wifi/settings',                'Manager\WifiController::settings');
+    $routes->post('wifi/settings/save',          'Manager\WifiController::saveSettings');
+    $routes->post('wifi/test-connection',        'Manager\WifiController::testConnection');
+    $routes->post('wifi/disconnect/(:num)',      'Manager\WifiController::disconnect/$1');
+    $routes->post('wifi/block',                  'Manager\WifiController::block');
+    $routes->post('wifi/unblock',                'Manager\WifiController::unblock');
+    $routes->post('wifi/expire',                 'Manager\WifiController::expireNow');
+    $routes->post('wifi/reconcile',              'Manager\WifiController::reconcileNow');
+    $routes->get('wifi/export',                  'Manager\WifiController::export');
+    $routes->post('wifi/vouchers',               'Manager\WifiController::createVoucher');
+    $routes->post('wifi/vouchers/revoke/(:num)', 'Manager\WifiController::revokeVoucher/$1');
+    $routes->post('wifi/service/(:num)',         'Manager\WifiController::serviceAction/$1');
+    $routes->post('wifi/connectors/register',    'Manager\WifiController::registerConnector');
+    $routes->post('wifi/connectors/revoke/(:num)','Manager\WifiController::revokeConnector/$1');
 });
 
 // ── POS ──────────────────────────────────────────────────────
@@ -249,7 +266,19 @@ $routes->get('menu/table/(:segment)/status/(:num)', 'Public\CustomerMenuControll
 $routes->get('menu/table/(:segment)/poll/(:num)',   'Public\CustomerMenuController::pollStatus/$1/$2');
 $routes->get('menu/table/(:segment)/pay/(:num)',    'Public\CustomerMenuController::orderPay/$1/$2');
 $routes->post('menu/table/(:segment)/order',         'Public\CustomerMenuController::placeOrder/$1');
+// Same table QR token: waiter / water / bill / feedback requests
+$routes->post('menu/table/(:segment)/service',       'Public\TableServiceController::request/$1');
 $routes->get('menu/table/(:any)',                    'Public\CustomerMenuController::index/$1');
+
+// ── Guest Wi-Fi portal (same existing table QR token) ──────
+$routes->get('wifi/table/(:segment)/session/(:segment)/status',      'Public\WifiPortalController::status/$1/$2');
+$routes->post('wifi/table/(:segment)/session/(:segment)/disconnect', 'Public\WifiPortalController::disconnect/$1/$2');
+$routes->get('wifi/table/(:segment)/session/(:segment)',             'Public\WifiPortalController::sessionPage/$1/$2');
+$routes->post('wifi/table/(:segment)/authenticate',                  'Public\WifiPortalController::authenticate/$1');
+$routes->get('wifi/table/(:segment)',                                'Public\WifiPortalController::index/$1');
+
+// Protected HTTP cron fallback for hosts without CLI/cron (secret-gated).
+$routes->match(['GET', 'POST'], 'cron/wifi', 'Cron\WifiCronController::run');
 
 // Restaurant-owned UPI QR — customer screen keyed by the unguessable
 // payment attempt ref; claim records a CLAIM only, never "paid"
@@ -379,8 +408,7 @@ $routes->get('track/(:segment)',            'Public\TrackController::index/$1');
 $routes->get('track/(:segment)/poll',       'Public\TrackController::poll/$1');
 $routes->get('track/(:segment)/pay',        'Public\TrackController::pay/$1');
 
-// ── PUBLIC TABLE BOOKING (DinoviX) ────────────────────────
-$routes->get('book',                          'Booking\DiscoverController::index');
+// ── PUBLIC TABLE BOOKING (DinoviX) ────────────────────────$routes->get('book',                          'Booking\DiscoverController::index');
 $routes->post('book/slots',                   'Booking\DiscoverController::slots');
 $routes->post('book/reserve',                 'Booking\DiscoverController::book');
 $routes->get('book/confirmation/(:segment)',  'Booking\DiscoverController::confirmation/$1');

@@ -18,7 +18,7 @@ class CustomerMenuController extends BaseController
                       b.kot_prefix, b.kot_counter,
                       r.name as restaurant_name, r.logo, r.currency_symbol, r.theme_color,
                       r.tax_type, r.default_tax_percent, r.service_charge_percent,
-                      r.receipt_header, p.allow_online_ordering, p.allow_whitelabel')
+                      r.receipt_header, p.allow_online_ordering, p.allow_guest_wifi, p.allow_whitelabel')
             ->join('branches b', 'b.id = t.branch_id', 'left')
             ->join('restaurants r', 'r.id = b.restaurant_id', 'left')
             ->join('saas_plans p', 'p.id = r.plan_id', 'left')
@@ -115,10 +115,27 @@ class CustomerMenuController extends BaseController
         }
 
         return view('public/menu', [
-            'table'      => $table,
-            'categories' => $categories,
-            'cfg'        => $cfg,
+            'table'       => $table,
+            'categories'  => $categories,
+            'cfg'         => $cfg,
+            'wifiEnabled' => $this->wifiEnabled($table),
         ]);
+    }
+
+    /** True only when the plan sells Wi-Fi and the branch switched it on. */
+    private function wifiEnabled(array $table): bool
+    {
+        if (empty($table['allow_guest_wifi'])) {
+            return false;
+        }
+
+        $row = \Config\Database::connect()->table('wifi_settings')
+            ->select('is_enabled')
+            ->where('restaurant_id', (int) $table['restaurant_id'])
+            ->where('branch_id', (int) $table['branch_id'])
+            ->get()->getRowArray();
+
+        return (int) ($row['is_enabled'] ?? 0) === 1;
     }
 
     // ── Place order from customer ─────────────────────────────

@@ -132,7 +132,7 @@
       <span class="nav-badge">LIVE</span>
     </a>
     <?php endif; ?>
-    <?php if (can_access('branches.manage') || can_access('staff.manage') || can_access('menu.manage') || can_access('tables.manage')): ?>
+    <?php if (can_access('branches.manage') || can_access('staff.manage') || can_access('menu.manage') || can_access('tables.manage') || can_access('wifi.manage')): ?>
     <div class="nav-section">SETUP</div>
     <?php endif; ?>
     <?php if (can_access('branches.manage')): ?>
@@ -153,6 +153,11 @@
     <?php if (can_access('tables.manage')): ?>
     <a href="<?= base_url('admin/tables') ?>" class="nav-item <?= active('admin/tables*') ?>">
       <i class="fa fa-chair"></i><span>Tables</span>
+    </a>
+    <?php endif; ?>
+    <?php if (can_access('wifi.manage')): ?>
+    <a href="<?= base_url('admin/wifi') ?>" class="nav-item <?= active('admin/wifi*') ?>">
+      <i class="fa fa-wifi"></i><span>Guest Wi-Fi</span>
     </a>
     <?php endif; ?>
     <?php if (can_access('orders.view') || can_access('customers.manage') || can_access('menu.manage') || can_access('reservations.manage')): ?>

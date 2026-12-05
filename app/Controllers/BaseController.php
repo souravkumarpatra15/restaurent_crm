@@ -28,6 +28,7 @@ abstract class BaseController extends Controller
     protected const CONTROLLER_PERMS = [
         \App\Controllers\Manager\MenuController::class       => 'menu.manage',
         \App\Controllers\Manager\TableController::class      => 'tables.manage',
+        \App\Controllers\Manager\WifiController::class       => 'wifi.manage',
         \App\Controllers\Manager\CustomerController::class   => 'customers.manage',
         \App\Controllers\Manager\CouponController::class     => 'coupons.manage',
         \App\Controllers\Manager\InventoryController::class  => 'inventory.manage',

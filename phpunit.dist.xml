@@ -62,5 +62,8 @@
         <env name="database.tests.DBDriver" value="MySQLi"/>
         <env name="database.tests.DBPrefix" value=""/>
         <env name="database.tests.port" value="3306"/>
+        <!-- Test-only key so encrypted Wi-Fi credentials/connector secrets
+             round-trip without depending on a developer's local .env. -->
+        <env name="encryption.key" value="0123456789abcdef0123456789abcdef"/>
     </php>
 </phpunit>

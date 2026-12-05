@@ -67,4 +67,40 @@ Additionally, make sure that the following extensions are enabled in your PHP:
 - json (enabled by default - don't turn it off)
 - [mysqlnd](http://php.net/manual/en/mysqlnd.install.php) if you plan to use MySQL
 - [libcurl](http://php.net/manual/en/curl.requirements.php) if you plan to use the HTTP\CURLRequest library
-# restaurent_crm
+
+---
+
+# DinoviX Restaurant CRM
+
+Multi-restaurant, multi-branch restaurant SaaS built on CodeIgniter 4. It includes QR table ordering, POS, kitchen display, billing, inventory, staff/roles, SaaS plans and a native Android API.
+
+## Guest Wi-Fi
+
+The existing table QR now also offers guest Wi-Fi and a waiter/water/bill/feedback dock, without a second QR code and without exposing router management ports.
+
+- Plan feature: `saas_plans.allow_guest_wifi` (default on).
+- Permission: `wifi.manage`.
+- Dashboard: `/admin/wifi` and `/admin/wifi/settings`.
+- Providers: voucher (local reference), FreeRADIUS SQL, MikroTik, UniFi and Omada, selected per branch through `app/Config/Wifi.php`.
+- Edge connector: outbound-only HTTPS with revocable credentials, signed commands and replay-protected events.
+
+The portal authorises a guest visit; it never claims the browser joined the network. Unsupported provider operations are shown as unsupported, and a failed controller is never reported as a successful connection.
+
+Documentation:
+
+- [Wi-Fi audit and plan](docs/WIFI_AUDIT.md)
+- [Architecture and ERD](docs/WIFI_ARCHITECTURE.md)
+- [Database reference](docs/WIFI_DATABASE.md)
+- [HTTP and connector API](docs/WIFI_API.md)
+- [Provider compatibility](docs/WIFI_PROVIDERS.md)
+- [Deployment and operations](docs/WIFI_DEPLOYMENT.md)
+- [Security](docs/WIFI_SECURITY.md)
+- [User guide](docs/WIFI_USER_GUIDE.md)
+
+## Tests
+
+```bash
+php vendor/phpunit/phpunit/phpunit --no-coverage --colors=never
+```
+
+The suite covers provider contracts, credential encryption, tenant/branch isolation, session lifecycle, expiry, limits, router failure, accounting idempotency, connector auth/signature/replay, plan gating, QR resolution, the public portal and the connector API.

@@ -35,6 +35,7 @@ class Permissions
         'Menu & Tables' => [
             'menu.manage'    => 'Menu items & categories',
             'tables.manage'  => 'Tables & QR codes',
+            'wifi.manage'    => 'Guest Wi-Fi settings & sessions',
             'reservations.manage' => 'Reservations & table booking',
         ],
         'People' => [
@@ -77,7 +78,7 @@ class Permissions
             'pos.use', 'pos.discount', 'pos.split_bill', 'pos.cancel_order',
             'billing.checkout', 'billing.day_close', 'upi.verify',
             'kitchen.view', 'delivery.manage',
-            'menu.manage', 'tables.manage', 'reservations.manage',
+            'menu.manage', 'tables.manage', 'wifi.manage', 'reservations.manage',
             'staff.manage', 'customers.manage', 'branches.manage',
             'expenses.manage', 'inventory.manage', 'coupons.manage',
             'orders.view', 'reports.view', 'reports.advanced', 'feedback.view',
